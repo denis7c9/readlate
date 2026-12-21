@@ -1,9 +1,16 @@
+export interface PdfPageRange {
+  page: number; // 1-indexed PDF page number
+  start: number; // inclusive character offset in Book.content
+  end: number; // exclusive character offset in Book.content
+}
+
 export interface Book {
   id: string;
   title: string;
   content: string;
   progress: number; // 0 to 100 representing scroll percentage
   createdAt: number;
+  pageRanges?: PdfPageRange[];
 }
 
 export interface SelectionState {

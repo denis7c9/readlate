@@ -265,3 +265,61 @@ it('translates into the selected language', async () => {
   await waitFor(() => expect(screen.getByText('Hallo')).toBeTruthy());
   expect(translateText).toHaveBeenCalledWith('Hello there', 'German');
 });
+
+it('captures exact selection offsets before Tooltip clears selection on Listen click and disables paging while modal is open', async () => {
+  const onOpenAudiobook = vi.fn();
+  const content = 'Repeated word. Middle text. Repeated word.';
+  const book = { id: 'book-sel', title: 'Book', content, progress: 0, createdAt: 0 };
+  const { container } = render(
+    <Reader
+      book={book}
+      onBack={() => undefined}
+      isDarkModeGlobal={false}
+      toggleGlobalTheme={() => undefined}
+      targetLanguage="ru"
+      isModalOpen={true}
+      onOpenAudiobook={onOpenAudiobook}
+    />,
+  );
+  const scroller = container.querySelector('.overflow-x-auto') as HTMLDivElement;
+  Object.defineProperty(scroller, 'clientWidth', { value: 1000 });
+  Object.defineProperty(scroller, 'scrollWidth', { value: 5000 });
+  const scrollTo = vi.fn();
+  scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo;
+
+  // ArrowRight while modal is open MUST NOT turn pages
+  fireEvent.keyDown(document, { key: 'ArrowRight' });
+  expect(scrollTo).not.toHaveBeenCalled();
+
+  const textNode = (await screen.findByText(content)).firstChild!;
+  const secondIdx = content.lastIndexOf('Repeated word.');
+  const origGetRect = Range.prototype.getBoundingClientRect;
+  Range.prototype.getBoundingClientRect = () => ({ top: 100, left: 100, width: 100 } as DOMRect);
+  try {
+    const range = document.createRange();
+    range.setStart(textNode, secondIdx);
+    range.setEnd(textNode, secondIdx + 'Repeated word.'.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.mouseUp(screen.getByText(content));
+
+    const listenBtn = screen.getByRole('button', { name: 'Listen to book' });
+    // Real browser sequence: mousedown outside Tooltip clears selection BEFORE click
+    fireEvent.mouseDown(listenBtn);
+    fireEvent.click(listenBtn);
+    // snapSelectionToWords trims the trailing period, keeping the exact SECOND occurrence offset (28..41).
+    expect(onOpenAudiobook).toHaveBeenCalledWith({
+      text: 'Repeated word',
+      startOffset: secondIdx,
+      endOffset: secondIdx + 'Repeated word'.length,
+    });
+
+    // Clearing selection and clicking Listen again MUST NOT reuse the stale selection.
+    window.getSelection()!.removeAllRanges();
+    fireEvent.mouseDown(listenBtn);
+    fireEvent.click(listenBtn);
+    expect(onOpenAudiobook).toHaveBeenLastCalledWith(undefined);
+  } finally {
+    Range.prototype.getBoundingClientRect = origGetRect;
+  }
+});

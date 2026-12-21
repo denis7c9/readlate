@@ -39,6 +39,7 @@ jobs:
       - run: npm run build
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          READLATE_FREE_TIER_CONFIRMED: ${{ vars.READLATE_FREE_TIER_CONFIRMED }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

@@ -12,8 +12,9 @@ export default defineConfig(({ mode }) => {
       base: process.env.GITHUB_ACTIONS ? '/readlate/' : '/',
       plugins: [react()],
       define: {
-        'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-        'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
+        'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY ?? ''),
+        'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY ?? ''),
+        'process.env.READLATE_FREE_TIER_CONFIRMED': JSON.stringify(env.READLATE_FREE_TIER_CONFIRMED ?? ''),
       },
       resolve: {
         alias: {

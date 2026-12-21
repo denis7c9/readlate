@@ -10,11 +10,17 @@ reading progress stay in `localStorage`.
 
 ## Features
 
-- PDF import (text extraction via PDF.js), library with reading progress
+- PDF import (text extraction via PDF.js), library with reading progress; new PDFs store exact 1-indexed page offsets (`pageRanges`), and legacy books keep their original text with approximate page boundaries computed in memory
 - Paged reading with adjustable font size; position is restored on reopen
 - Click selects a word, dragging snaps the selection to whole words
 - Translate / Listen tooltip powered by Gemini (`gemini-2.5-flash` and
   `gemini-2.5-flash-preview-tts`)
+- Chunked audiobook generator (**Listen** button on every library card and in the reader toolbar):
+  - Default mode: **Original → Translation** sentence-by-sentence (`EN1 → ~1s silence → RU1 → ~1s silence → EN2 → …`), plus **Translation only** and **Original only** (zero translation calls)
+  - Uses `gemini-3.5-flash-lite` for batched ID-validated JSON translation and `gemini-3.8-flash-lite-tts` for speech
+  - Prepares one part (~250–400 words) first, then a single-concurrency queue with cross-tab lock, **Pause**, **Resume** after `429` / network / quota interruptions, and per-part IndexedDB caching (translations saved before TTS; voice changes reuse cached translation)
+  - Handles both WAV and raw 16-bit PCM responses and encodes MP3 in the browser via a lazy-loaded Web Worker (`@breezystack/lamejs`, streamed into one encoder for merged exports)
+  - Reading progress (`lingoreader_progress`), audio preparation progress, and listening playback position stay completely independent; deleting a book clears its IndexedDB audio cache, and **Delete audio** clears only the audio
 - Light/dark theme following the system, with a manual override
 
 ## Run locally
@@ -51,17 +57,18 @@ failing pull requests, make the CI check required in the repository branch rules
 
 ## Project structure
 
-- `App.tsx`: library/reader navigation and shared state.
-- `components/`: library, reader, and selection tooltip UI.
+- `App.tsx`: library/reader navigation, shared state, and audiobook modal host.
+- `components/`: library, reader, selection tooltip, and `AudiobookPanel` UI.
 - `hooks/useTheme.ts`: saved/system theme preference and document synchronization.
-- `services/`: local book storage, PDF extraction, and Gemini calls.
+- `services/`: local book storage, PDF extraction (with exact `pageRanges`), languages, audio helpers, and Gemini tooltip calls.
+- `services/audiobook/`: chunked free-tier audiobook pipeline (`config.ts`, `types.ts`, `textRanges.ts`, `chunker.ts`, `audioNormalize.ts`, `mp3EncoderCore.ts`, `mp3Worker.ts`, `mp3Export.ts`, `keys.ts`, `db.ts`, `tabLock.ts`, `geminiClient.ts`, `queue.ts`).
 - `types.ts`: shared application types.
 
 This structure is suitable for a small SPA. As the reader grows, pagination,
 selection/translation, and audio lifecycle should move into separate hooks.
 PDF.js and Tailwind are currently loaded from CDNs in `index.html`.
 
-## Gemini key and deployment
+## Gemini key, Free Tier guard, and deployment
 
 Pages deployment expects the repository Actions secret `GEMINI_API_KEY` and
 Pages source set to **GitHub Actions**. Vite embeds this key in the published
@@ -69,3 +76,32 @@ JavaScript: it is readable by visitors, even though it is stored as a GitHub
 secret. Keeping a shared key private requires an authenticated backend with
 usage limits. A static-only alternative is letting each user supply their own
 key instead of embedding the repository owner's key.
+
+### Audiobook Free Tier confirmation (`READLATE_FREE_TIER_CONFIRMED`)
+
+Chunked audiobook generation is gated behind an explicit build-time flag
+`READLATE_FREE_TIER_CONFIRMED=true` (unset/false by default). Before enabling it:
+
+1. Open [AI Studio API Keys](https://aistudio.google.com/apikey) and confirm the
+   project owning `GEMINI_API_KEY` is on **Free Tier** with **no paid billing**
+   attached (do not connect billing to a public static key).
+2. Check [AI Studio Rate Limits](https://aistudio.google.com/rate-limit) for
+   both `gemini-3.5-flash-lite` and `gemini-3.8-flash-lite-tts`.
+3. Set the repository Actions variable (not secret) `READLATE_FREE_TIER_CONFIRMED`
+   to `true` and re-run the Pages deploy.
+
+When the flag is unset or the key is missing, users can still select ranges,
+preview text/estimates, and play or download previously cached parts, while new
+audiobook API requests are blocked. On the Free Tier, Google may use submitted
+text to improve products; the panel displays this notice before first launch.
+
+### Known checks requiring live API / physical device
+
+- Verify actual response format and `<short pause>` timing of
+  `gemini-3.8-flash-lite-tts` on a single real Free Tier test part before
+  preparing a large 20-page range. (If exact 1-second silence is needed between
+  every sentence inside a part, choose **Exact 1s PCM pauses**, noting it uses
+  `2 × sentences` TTS calls per part.)
+- On a physical phone, verify downloading a merged MP3 from GitHub Pages,
+  playing it in airplane mode with the screen off, and controlling playback
+  from headphones.

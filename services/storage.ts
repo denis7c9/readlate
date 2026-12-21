@@ -1,9 +1,17 @@
-import { Book } from '../types';
+import { Book, PdfPageRange } from '../types';
 
 // Storage keys keep the app's original name so existing libraries survive the rename
 const STORAGE_KEY = 'lingoreader_books';
 // Progress lives in its own small key so page turns don't rewrite book contents
 const PROGRESS_KEY = 'lingoreader_progress';
+
+type BookDeleteListener = (bookId: string) => void;
+const deleteListeners = new Set<BookDeleteListener>();
+
+export const onBookDeleted = (listener: BookDeleteListener): (() => void) => {
+  deleteListeners.add(listener);
+  return () => { deleteListeners.delete(listener); };
+};
 
 const getProgressMap = (): Record<string, number> => {
   try {
@@ -14,7 +22,7 @@ const getProgressMap = (): Record<string, number> => {
   }
 };
 
-export const saveBook = (title: string, content: string): Book => {
+export const saveBook = (title: string, content: string, pageRanges?: PdfPageRange[]): Book => {
   const books = getBooks();
   // Clean file extension (pdf or txt)
   const cleanTitle = title.replace(/\.(txt|pdf)$/i, '');
@@ -25,6 +33,7 @@ export const saveBook = (title: string, content: string): Book => {
     content,
     progress: 0,
     createdAt: Date.now(),
+    ...(pageRanges && pageRanges.length > 0 ? { pageRanges } : {}),
   };
   
   const updatedBooks = [newBook, ...books];
@@ -45,11 +54,18 @@ export const getBooks = (): Book[] => {
 };
 
 export const deleteBook = (id: string): void => {
-  const books = getBooks().filter(b => b.id !== id);
+  const existing = getBooks();
+  const existed = existing.some(b => b.id === id);
+  const books = existing.filter(b => b.id !== id);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(books));
   const progress = getProgressMap();
   delete progress[id];
   localStorage.setItem(PROGRESS_KEY, JSON.stringify(progress));
+  if (existed) {
+    for (const listener of deleteListeners) {
+      try { listener(id); } catch { /* cache cleanup must not break deletion */ }
+    }
+  }
 };
 
 /** Returns false when the position could not be persisted (e.g. storage quota). */

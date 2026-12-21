@@ -1,12 +1,13 @@
 import React, { useRef, useState } from 'react';
 import { Book, formatProgress } from '../types';
 import { deleteBook, saveBook } from '../services/storage';
-import { extractTextFromPdf } from '../services/pdf';
+import { extractPdfWithPageRanges } from '../services/pdf';
 import { LANGUAGES, LanguageCode, isLanguageCode } from '../services/languages';
 
 interface LibraryProps {
   books: Book[];
   onSelectBook: (book: Book) => void;
+  onListenBook?: (book: Book) => void;
   onRefresh: () => void;
   isDarkMode: boolean;
   toggleTheme: () => void;
@@ -15,7 +16,7 @@ interface LibraryProps {
 }
 
 const Library: React.FC<LibraryProps> = ({
-  books, onSelectBook, onRefresh, isDarkMode, toggleTheme, targetLanguage, onChangeTargetLanguage,
+  books, onSelectBook, onListenBook, onRefresh, isDarkMode, toggleTheme, targetLanguage, onChangeTargetLanguage,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -27,15 +28,18 @@ const Library: React.FC<LibraryProps> = ({
     setIsProcessing(true);
     try {
       let content = '';
+      let pageRanges: Book['pageRanges'];
       if (file.type === 'application/pdf' || file.name.endsWith('.pdf')) {
-        content = await extractTextFromPdf(file);
+        const extracted = await extractPdfWithPageRanges(file);
+        content = extracted.content;
+        pageRanges = extracted.pageRanges;
       } else {
         // Fallback for text files if somehow selected
         content = await file.text();
       }
 
       if (content) {
-        saveBook(file.name, content);
+        saveBook(file.name, content, pageRanges);
         onRefresh();
       } else {
         alert("Could not extract text from this file.");
@@ -155,8 +159,22 @@ const Library: React.FC<LibraryProps> = ({
                     style={{ width: book.progress > 0 ? `${Math.max(1, book.progress)}%` : 0 }}
                   ></div>
                 </div>
-                <div className="text-right text-xs text-indigo-500 font-medium">
-                  {formatProgress(book.progress)} complete
+                <div className="flex items-center justify-between gap-2 mt-2">
+                  {onListenBook ? (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onListenBook(book); }}
+                      aria-label={`Listen to ${book.title}`}
+                      className={`text-xs font-medium px-2.5 py-1 rounded-lg border transition-colors ${isDarkMode ? 'border-indigo-500/50 text-indigo-300 hover:bg-indigo-500/20' : 'border-indigo-300 text-indigo-700 hover:bg-indigo-50'}`}
+                    >
+                      Listen
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="text-right text-xs text-indigo-500 font-medium">
+                    {formatProgress(book.progress)} complete
+                  </div>
                 </div>
               </div>
             ))}

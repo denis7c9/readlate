@@ -6,6 +6,7 @@ import { translateText, generateSpeech, browserSpeak } from '../services/geminiS
 import { pcmToAudioBuffer } from '../services/audio';
 import { selectWordAt, snapSelectionToWords } from '../utils/selectWordAt';
 import { LanguageCode, languageName } from '../services/languages';
+import type { InitialSelectionHint } from '../services/audiobook/textRanges';
 
 interface ReaderProps {
   book: Book;
@@ -13,9 +14,13 @@ interface ReaderProps {
   isDarkModeGlobal: boolean;
   toggleGlobalTheme: () => void;
   targetLanguage: LanguageCode;
+  onOpenAudiobook?: (selection?: InitialSelectionHint) => void;
+  isModalOpen?: boolean;
 }
 
-const Reader: React.FC<ReaderProps> = ({ book, onBack, isDarkModeGlobal, toggleGlobalTheme, targetLanguage }) => {
+const Reader: React.FC<ReaderProps> = ({
+  book, onBack, isDarkModeGlobal, toggleGlobalTheme, targetLanguage, onOpenAudiobook, isModalOpen = false,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   
   // Settings
@@ -38,6 +43,7 @@ const Reader: React.FC<ReaderProps> = ({ book, onBack, isDarkModeGlobal, toggleG
   const [selection, setSelection] = useState<SelectionState>({
     text: '', top: 0, left: 0, show: false
   });
+  const capturedSelectionRef = useRef<InitialSelectionHint | undefined>(undefined);
   const [translation, setTranslation] = useState<TranslationResult | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -213,11 +219,12 @@ const Reader: React.FC<ReaderProps> = ({ book, onBack, isDarkModeGlobal, toggleG
     };
   }, [turnPage]);
 
-  // Keyboard paging
+  // Keyboard paging (disabled whenever a modal dialog like AudiobookPanel is open)
   useEffect(() => {
+    if (isModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'BUTTON'].includes(e.target.tagName)) return;
+      if (e.target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT', 'AUDIO'].includes(e.target.tagName)) return;
       switch (e.key) {
         case 'ArrowRight': case 'PageDown': case ' ':
           e.preventDefault(); turnPage('next'); break;
@@ -227,7 +234,7 @@ const Reader: React.FC<ReaderProps> = ({ book, onBack, isDarkModeGlobal, toggleG
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [turnPage]);
+  }, [turnPage, isModalOpen]);
 
   const handleSelection = useCallback(() => {
     if (textRef.current) snapSelectionToWords(textRef.current);
@@ -236,11 +243,29 @@ const Reader: React.FC<ReaderProps> = ({ book, onBack, isDarkModeGlobal, toggleG
       return; 
     }
 
-    const text = winSelection.toString().trim();
+    const rawText = winSelection.toString();
+    const text = rawText.trim();
     if (text.length === 0) return;
 
     const range = winSelection.getRangeAt(0);
     const rect = range.getBoundingClientRect();
+
+    // Capture exact character offsets inside textRef BEFORE any button mousedown clears selection.
+    let startOffset: number | undefined;
+    let endOffset: number | undefined;
+    if (textRef.current && textRef.current.contains(range.startContainer)) {
+      try {
+        const prefix = document.createRange();
+        prefix.selectNodeContents(textRef.current);
+        prefix.setEnd(range.startContainer, range.startOffset);
+        const leadingTrim = rawText.length - rawText.trimStart().length;
+        startOffset = prefix.toString().length + leadingTrim;
+        endOffset = startOffset + text.length;
+      } catch {
+        // Fallback cleanly to text-only hint if Range measurement fails
+      }
+    }
+    capturedSelectionRef.current = { text, startOffset, endOffset };
 
     // Calculate relative position within the container
     setSelection({
@@ -350,6 +375,51 @@ const Reader: React.FC<ReaderProps> = ({ book, onBack, isDarkModeGlobal, toggleG
           </button>
           
           <div className="flex items-center gap-4">
+             {onOpenAudiobook && (
+               <button
+                 type="button"
+                 onMouseDown={() => {
+                   // Capture live selection on mousedown before Tooltip's outside-mousedown clears it.
+                   // Reset ref when nothing is currently selected so a stale selection is never reused.
+                   const winSel = window.getSelection();
+                   if (!winSel || winSel.isCollapsed || !textRef.current) {
+                     capturedSelectionRef.current = undefined;
+                     return;
+                   }
+                   const raw = winSel.toString();
+                   const trimmed = raw.trim();
+                   if (!trimmed) {
+                     capturedSelectionRef.current = undefined;
+                     return;
+                   }
+                   const range = winSel.getRangeAt(0);
+                   let startOffset: number | undefined;
+                   let endOffset: number | undefined;
+                   if (textRef.current.contains(range.startContainer)) {
+                     try {
+                       const prefix = document.createRange();
+                       prefix.selectNodeContents(textRef.current);
+                       prefix.setEnd(range.startContainer, range.startOffset);
+                       const lead = raw.length - raw.trimStart().length;
+                       startOffset = prefix.toString().length + lead;
+                       endOffset = startOffset + trimmed.length;
+                     } catch {
+                       // ignore
+                     }
+                   }
+                   capturedSelectionRef.current = { text: trimmed, startOffset, endOffset };
+                 }}
+                 onClick={() => {
+                   const hint = capturedSelectionRef.current;
+                   capturedSelectionRef.current = undefined;
+                   onOpenAudiobook(hint);
+                 }}
+                 aria-label="Listen to book"
+                 className="text-xs font-medium px-3 py-1.5 rounded-lg border border-indigo-500/50 text-indigo-400 hover:bg-indigo-500/15 transition-colors"
+               >
+                 Listen
+               </button>
+             )}
              {/* Font Size Controls */}
              <div className="flex items-center gap-2 border rounded-lg px-2 py-1 border-current opacity-60">
                 <button onClick={() => setFontSize(s => Math.max(14, s - 2))} className="text-xs font-bold px-2">A-</button>
