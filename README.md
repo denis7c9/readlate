@@ -8,6 +8,9 @@ the browser's own voice offline). Books and reading progress stay in
 
 **Live:** https://denis1011101.github.io/readlate/
 
+**Make an audiobook on Linux** · [Start Piper](#local-audiobook-speech) ·
+[Set up Ollama](#local-audiobook-translation) · [Save an MP3](#save-an-mp3-for-your-phone)
+
 ## Features
 
 - PDF import (text extraction via PDF.js), library with reading progress; new PDFs store exact 1-indexed page offsets (`pageRanges`), and legacy books keep their original text with approximate page boundaries computed in memory
@@ -34,11 +37,13 @@ feeds. If you like this style, take a look at their
 
 ## Run locally
 
-Requires Node.js 22.
+To use the hosted reader with local voices, skip to [Local audiobook speech](#local-audiobook-speech).
+To run the web app itself, use Node.js 22.12 or newer. For Gemini features,
+add `GEMINI_API_KEY=your-key` to `.env.local`. Piper with local Ollama
+translation or original-only playback works without a key.
 
 ```sh
 npm install
-echo "GEMINI_API_KEY=your-key" > .env.local
 npm run dev
 ```
 
@@ -50,10 +55,12 @@ The first run downloads [Piper](https://github.com/OHF-Voice/piper1-gpl)
 and two [voices](https://huggingface.co/rhasspy/piper-voices) into the ignored
 `.piper.local/` directory. They are separate downloads with their own licenses.
 
-On Linux with a systemd user session, run one of these commands from the
-repository root. The launcher starts Piper in the background or reuses a
-running service. It prints the installed voices and supported local Ollama
-models. Ollama runs separately.
+On Linux with a systemd user session, run `./scripts/readlate` from the
+repository root. This opens the hosted reader, so you can skip Node.js
+and npm for this setup. The launcher starts Piper in the background or
+reuses a running service. It prints the installed voices and supported
+local Ollama models. [Ollama](#local-audiobook-translation) runs separately
+and is optional for **Original only**.
 
 ```sh
 ./scripts/readlate            # Open the hosted reader with xdg-open
@@ -61,26 +68,53 @@ models. Ollama runs separately.
 ./scripts/readlate --stop     # Stop the launcher's Piper service
 ```
 
-Closing the browser or terminal leaves the background service running.
-For a foreground session, use `npm run piper` and stop it with Ctrl+C.
+You can close the terminal after launch. **Keep the reader tab open while
+preparing audio.** The tab manages the queue. Closing it leaves Piper
+running but stops the queue. For a foreground Piper session, use
+`npm run piper` and stop it with Ctrl+C.
+
+### How the browser reaches your models
+
+The hosted page runs in your browser. The address `127.0.0.1` points to the
+device running that browser, so open Readlate on the computer with Piper.
+Opening the same URL on your phone would look for Piper on the phone.
+
+```text
+Readlate tab → local service (127.0.0.1:8765)
+               ├─ /voices      → list installed Piper voices
+               ├─ /translate   → Ollama (127.0.0.1:11434) → translated text
+               └─ /synthesize  → Piper → WAV audio
+Readlate tab → save progress in IndexedDB and encode MP3 in the browser
+```
+
+With Piper and an Ollama model selected, audiobook translation and speech
+run on your computer. Selecting **Gemini** for translation sends the
+passage to Google even when Piper reads it. The separate word tooltip
+still uses Gemini and browser speech. The web app loads scripts from CDNs.
+
+### Prepare a sample
 
 1. Open [Readlate](https://denis1011101.github.io/readlate/) or the local app at
    `http://localhost:3000` or `http://127.0.0.1:3000`. Keep using the same origin
    to access your existing books and audio.
-2. Choose **Listen → Speech engine → Piper**, then **Check installed voices**.
+2. Import a PDF and choose **Listen**. Under **By pages**, set **From page**
+   to the first PDF page you want to hear, or use **Skip contents** when
+   offered. To start mid-page, click a word in the reader and choose
+   **Listen from here**. Check the preview.
+3. Choose **Speech engine → Piper**, then **Check installed voices**.
    Allow local network access in the browser if prompted. The service listens
    only on `127.0.0.1:8765` and accepts the three origins above. Some browsers
    may block a hosted page from contacting loopback.
-3. Choose **Original only** for local audiobook speech without a Gemini key.
+4. Choose **Original only** for speech without translation.
    For **Original → Translation** or **Translation only**, select a translation
    engine. The default **Gemini** receives the source text and requires the
-   Free Tier configuration below. Choose **Ollama** for local translation.
+   Free Tier configuration below. For local English-to-Russian playback,
+   select Russian and an installed model such as **Ollama · Qwen3 8B**.
    The bilingual mode alternates the selected voices with one second of
    inserted silence. The default voices are English Lessac and Russian Irina.
-4. Choose **Prepare first part**. If Piper stops, restart it and click **Resume**.
-   Readlate never falls back to cloud speech for a Piper job. Saved MP3 files
-   remain playable without Piper. The separate word tooltip still uses its
-   original Gemini/browser speech path.
+5. Choose **Prepare first part** and listen to the sample. If Piper stops,
+   run `./scripts/readlate --no-open` and click **Resume**. To diagnose a
+   launcher failure, run `journalctl --user -u readlate-piper.service -n 40`.
 
 To install more voices, stop the service and run, for example,
 `npm run piper -- en_US-amy-medium ru_RU-dmitri-medium`. Check installed voices
@@ -89,10 +123,12 @@ Translation voices are filtered by the selected target language.
 
 ## Local audiobook translation
 
-Start [Ollama](https://ollama.com/) on the same computer as Piper. Run
-`ollama list` to check your installed models. Readlate supports `qwen3:8b`,
-`qwen3:14b` and `gpt-oss:20b`. If needed, install one with e.g.
-`ollama pull qwen3:8b`. The app never downloads a language model automatically.
+Install [Ollama](https://ollama.com/) on the same computer as Piper. Run
+`ollama list` to check your installed models. If the service is stopped,
+run `ollama serve` in a separate terminal and leave that terminal open.
+Readlate supports `qwen3:8b`, `qwen3:14b` and `gpt-oss:20b`. If needed,
+install one with `ollama pull qwen3:8b`. The app never downloads a language
+model automatically.
 
 In **Listen**, select **Piper**, then **Original → Translation** or
 **Translation only**. Under **Translation engine**, choose the installed
@@ -103,9 +139,25 @@ Check a short sample first. Local models can make translation mistakes.
 Readlate sends up to eight sentences at a time through the local Piper
 service to Ollama at `127.0.0.1:11434`. No Gemini key is needed for this
 combination. Local failures stop the queue without a cloud fallback.
-**Resume** reuses completed batches. A running Ollama request can take time
-to finish after pausing. Changing the model or style starts a separate
-translation cache. Changing voices reuses the translation.
+For example, a 19-sentence part translates in groups of 8, 8 and 3. If you
+pause after the first 16 translations are saved, **Resume** starts with
+sentence 17. A running Ollama request can take time to finish after pausing.
+Changing the model or style starts a separate translation cache. Changing
+voices reuses the translation.
+
+## Save an MP3 for your phone
+
+1. After the sample, choose **Prepare next** for one more part or
+   **Prepare remaining** for the rest of the selected range. Use **Pause**
+   before leaving and **Resume** when you return to the same book, browser
+   profile and site address.
+2. Under **Listen & download MP3**, use **Download part** for one part or
+   **Download ready MP3** for one file containing consecutive ready parts
+   from the start. For the entire range, wait for the counts to match.
+   For example, **3/5** downloads the first three parts and **5/5** downloads
+   all five.
+3. Transfer the downloaded MP3 to your phone and play it offline in a music
+   player. The phone needs neither Readlate nor the local models.
 
 ## Development checks
 
