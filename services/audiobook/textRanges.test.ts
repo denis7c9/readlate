@@ -5,12 +5,46 @@ import {
   getRangePreview,
   resolveInitialSelection,
   selectPageRange,
+  suggestAfterContents,
   suggestDefaultRange,
   validatePageRangeInput,
 } from './textRanges';
 import { estimateQuota, planAudiobookParts, splitIntoSentences } from './chunker';
 
 describe('book page ranges and legacy recovery', () => {
+  it('offers to skip only labelled, numbered contents and their continuation pages', () => {
+    const toc = 'Оглавление Глава 1 ... 5 Глава 2 ... 7\n\nГлава 3 … 9\n\n\n\n';
+    const content = 'Title\n\n' + toc + 'The story begins.\n\n';
+    expect(suggestAfterContents(content, buildBookPageIndex({ content }))).toBe(5);
+    for (const text of [toc, 'Contents of the box.\n\nNext page.', 'Rain ... 5 Snow ... 7\n\nStory.']) {
+      expect(suggestAfterContents(text, buildBookPageIndex({ content: text }))).toBeUndefined();
+    }
+  });
+
+  it('anchors to the selected occurrence, respecting the page start, abbreviations and batch limit', () => {
+    const content = ['Contents Smith 7', 'Dr. Smith left. Another sentence.', ...Array(24).fill('Next.')].join('\n\n');
+    const pages = buildBookPageIndex({ content }).pages;
+    const index = buildBookPageIndex({ content, pageRanges: pages });
+    const startOffset = content.lastIndexOf('Smith');
+    const hint = { text: 'Smith', startOffset, endOffset: startOffset + 5, fromHere: true };
+    const range = resolveInitialSelection(content, index, hint).selection!;
+    expect(range).toMatchObject({
+      source: 'from-here', startPage: 2, endPage: 21, precision: 'exact',
+      startOffset: pages[1].start, endOffset: pages[20].end,
+    });
+    expect(planAudiobookParts(content, range, index)[0].sentences[0].text).toBe('Dr. Smith left.');
+    expect(suggestDefaultRange(content, index, range.endOffset, range.endPage).startPage).toBe(22);
+    expect(resolveInitialSelection(content, index, { ...hint, fromHere: false }).selection?.endOffset).toBe(startOffset + 5);
+  });
+
+  it('starts on the selected sentence without page boundaries and clamps to the book end', () => {
+    const content = 'Introduction. A small boat arrived. Then it left.';
+    const index = buildBookPageIndex({ content });
+    const range = resolveInitialSelection(content, index, { text: 'boat', fromHere: true }).selection!;
+    expect(content.slice(range.startOffset, range.endOffset)).toBe('A small boat arrived. Then it left.');
+    expect(range.precision).toBe('none');
+  });
+
   it('uses exact pageRanges for newly imported PDFs', () => {
     const content = 'Alpha.\n\n\n\nGamma.\n\n';
     const index = buildBookPageIndex({

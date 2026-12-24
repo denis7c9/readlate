@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Book, SelectionState, TranslationResult, formatProgress } from '../types';
 import { updateBookProgress } from '../services/storage';
 import Tooltip from './Tooltip';
+import { Headphones, ThemeControls } from './Controls';
 import { translateText, generateSpeech, browserSpeak } from '../services/geminiService';
 import { pcmToAudioBuffer } from '../services/audio';
 import { selectWordAt, snapSelectionToWords } from '../utils/selectWordAt';
@@ -12,6 +13,8 @@ interface ReaderProps {
   book: Book;
   onBack: () => void;
   isDarkModeGlobal: boolean;
+  isPaper?: boolean;
+  togglePaper?: () => void;
   toggleGlobalTheme: () => void;
   targetLanguage: LanguageCode;
   onOpenAudiobook?: (selection?: InitialSelectionHint) => void;
@@ -19,7 +22,7 @@ interface ReaderProps {
 }
 
 const Reader: React.FC<ReaderProps> = ({
-  book, onBack, isDarkModeGlobal, toggleGlobalTheme, targetLanguage, onOpenAudiobook, isModalOpen = false,
+  book, onBack, isDarkModeGlobal, toggleGlobalTheme, isPaper, togglePaper, targetLanguage, onOpenAudiobook, isModalOpen = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   
@@ -35,9 +38,6 @@ const Reader: React.FC<ReaderProps> = ({
   const textRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  
-  // Layout State
-  const [columnStyle, setColumnStyle] = useState({ width: '100vw', gap: '0px', padding: '0px' });
   
   // Interaction State
   const [selection, setSelection] = useState<SelectionState>({
@@ -72,59 +72,36 @@ const Reader: React.FC<ReaderProps> = ({
     if (context) void context.close().catch(console.error);
   }, []);
 
-  // Calculate Layout (Pages & Margins)
-  const calculateLayout = useCallback(() => {
-    if (!containerRef.current) return;
-    
-    const clientWidth = containerRef.current.clientWidth;
-    // const scrollWidth = containerRef.current.scrollWidth; // Don't use this for page count yet, as it changes with styles
-    
-    // Define Margins based on screen width
-    // Mobile: 20px sides, Desktop: 80px sides (max-width constrained)
-    const isMobile = clientWidth < 768;
-    const margin = isMobile ? 24 : 80; // px
-    
-    const colWidth = clientWidth - (margin * 2);
-    const gap = margin * 2;
-    
-    setColumnStyle({
-      width: `${colWidth}px`,
-      gap: `${gap}px`,
-      padding: `0 ${margin}px` // Apply horizontal padding to container to align first page
-    });
-
-    // We need to wait for the DOM to update with new column styles before calculating total pages
-    requestAnimationFrame(() => {
-      if (!containerRef.current) return;
-      const newScrollWidth = containerRef.current.scrollWidth;
-      // Rounding is important here
-      const pages = Math.round(newScrollWidth / clientWidth);
-      setTotalPages(Math.max(1, pages));
-      setIsLayoutReady(true);
-      
-      // Restore progress (also keeps the place on resize / font change)
-      if (progressRef.current > 0) {
-        // Inverse of the formula in handleScroll: progress = (page - 1) / (pages - 1)
-        const targetPage = Math.min(pages, Math.max(1, Math.round((progressRef.current / 100) * (pages - 1)) + 1));
-        setCurrentPage(targetPage);
-        // Instant scroll to position without animation
-        containerRef.current.scrollLeft = (targetPage - 1) * clientWidth;
-      }
-    });
-  }, []);
-
-  // Initial load and resize handler
+  // The text flows through CSS columns. Each horizontal step is one viewport,
+  // with a final spacer so even the last column has its full right margin.
   useEffect(() => {
     if (!contentMounted) return;
-    calculateLayout();
-    const handleResize = () => {
-      // Debounce slightly
-      const timer = setTimeout(calculateLayout, 100);
-      return () => clearTimeout(timer);
+    let frame: number;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const container = containerRef.current;
+        const text = textRef.current;
+        if (!container?.clientWidth || !text) return;
+        const width = container.clientWidth;
+        const steps = Math.round((text.scrollWidth - text.clientWidth) / width);
+        const target = Math.round(progressRef.current / 100 * steps);
+        setTotalPages(steps + 1);
+        setCurrentPage(target + 1);
+        container.style.setProperty('--remaining-width', `${steps * width}px`);
+        container.scrollLeft = target * width;
+        setIsLayoutReady(true);
+      });
     };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [calculateLayout, fontSize, book.content, contentMounted]); // Recalculate when font or content changes
+    measure();
+    window.addEventListener('resize', measure);
+    document.fonts?.addEventListener('loadingdone', measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.fonts?.removeEventListener('loadingdone', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [fontSize, book.content, contentMounted]);
 
   const persistProgress = useCallback((value: number) => {
     setProgress(value);
@@ -236,46 +213,38 @@ const Reader: React.FC<ReaderProps> = ({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [turnPage, isModalOpen]);
 
+  const captureSelection = useCallback(() => {
+    const root = textRef.current;
+    const selected = window.getSelection();
+    if (!root || !selected || selected.isCollapsed || !selected.rangeCount) return;
+    const range = selected.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return;
+    const raw = selected.toString();
+    const text = raw.trim();
+    if (!text) return;
+    // The book is a single text node. Avoid serializing the whole prefix
+    // of a long book on each click, while supporting element ranges too.
+    let startOffset = range.startOffset;
+    if (range.startContainer !== root.firstChild) {
+      const prefix = document.createRange();
+      prefix.selectNodeContents(root);
+      prefix.setEnd(range.startContainer, range.startOffset);
+      startOffset = prefix.toString().length;
+    }
+    startOffset += raw.length - raw.trimStart().length;
+    return { text, startOffset, endOffset: startOffset + text.length };
+  }, []);
+
   const handleSelection = useCallback(() => {
     if (textRef.current) snapSelectionToWords(textRef.current);
-    const winSelection = window.getSelection();
-    if (!winSelection || winSelection.isCollapsed || !containerRef.current) {
-      return; 
-    }
-
-    const rawText = winSelection.toString();
-    const text = rawText.trim();
-    if (text.length === 0) return;
-
-    const range = winSelection.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-
-    // Capture exact character offsets inside textRef BEFORE any button mousedown clears selection.
-    let startOffset: number | undefined;
-    let endOffset: number | undefined;
-    if (textRef.current && textRef.current.contains(range.startContainer)) {
-      try {
-        const prefix = document.createRange();
-        prefix.selectNodeContents(textRef.current);
-        prefix.setEnd(range.startContainer, range.startOffset);
-        const leadingTrim = rawText.length - rawText.trimStart().length;
-        startOffset = prefix.toString().length + leadingTrim;
-        endOffset = startOffset + text.length;
-      } catch {
-        // Fallback cleanly to text-only hint if Range measurement fails
-      }
-    }
-    capturedSelectionRef.current = { text, startOffset, endOffset };
-
-    // Calculate relative position within the container
-    setSelection({
-      text,
-      top: rect.top, // Use viewport coordinates directly for fixed/absolute positioning
-      left: rect.left + (rect.width / 2),
-      show: true
-    });
-    setTranslation(null); 
-  }, []);
+    const hint = captureSelection();
+    const selected = window.getSelection();
+    if (!hint || !selected) return;
+    capturedSelectionRef.current = hint;
+    const rect = selected.getRangeAt(0).getBoundingClientRect();
+    setSelection({ text: hint.text, top: rect.top, left: rect.left + rect.width / 2, show: true });
+    setTranslation(null);
+  }, [captureSelection]);
 
   const clearSelection = () => {
     const winSelection = window.getSelection();
@@ -352,62 +321,27 @@ const Reader: React.FC<ReaderProps> = ({
     setShowControls(!showControls);
   };
 
-  // Theme Styles
-  const themeClasses = isDarkModeGlobal 
-    ? "bg-slate-900 text-slate-300" 
-    : "bg-[#fdfbf7] text-slate-800";
-    
-  const headerClasses = isDarkModeGlobal
-    ? "bg-slate-900/95 border-slate-700 text-slate-200"
-    : "bg-white/95 border-gray-200 text-slate-800";
-
   return (
-    <div className={`flex flex-col h-screen w-screen overflow-hidden ${themeClasses} transition-colors duration-300`}>
-      
+    <div className="reader flex flex-col w-screen overflow-hidden">
       {/* Controls / Header */}
       <div 
         className={`absolute top-0 left-0 right-0 z-20 transition-transform duration-300 ${showControls ? 'translate-y-0' : '-translate-y-full'}`}
       >
-        <header className={`flex items-center justify-between p-4 backdrop-blur-sm border-b shadow-sm ${headerClasses}`}>
-          <button onClick={handleBack} className="flex items-center hover:opacity-70 transition-opacity">
-            <svg className="w-5 h-5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7"></path></svg>
-            <span className="hidden sm:inline">Library</span>
+        <header className="reader-toolbar">
+          <button onClick={handleBack} className="back-link" aria-label="Library">
+            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" />
+            </svg>
+            <span>Library</span>
           </button>
-          
-          <div className="flex items-center gap-4">
+          <div className="reader-title">{book.title}</div>
+          <div className="reader-actions">
              {onOpenAudiobook && (
                <button
                  type="button"
                  onMouseDown={() => {
-                   // Capture live selection on mousedown before Tooltip's outside-mousedown clears it.
-                   // Reset ref when nothing is currently selected so a stale selection is never reused.
-                   const winSel = window.getSelection();
-                   if (!winSel || winSel.isCollapsed || !textRef.current) {
-                     capturedSelectionRef.current = undefined;
-                     return;
-                   }
-                   const raw = winSel.toString();
-                   const trimmed = raw.trim();
-                   if (!trimmed) {
-                     capturedSelectionRef.current = undefined;
-                     return;
-                   }
-                   const range = winSel.getRangeAt(0);
-                   let startOffset: number | undefined;
-                   let endOffset: number | undefined;
-                   if (textRef.current.contains(range.startContainer)) {
-                     try {
-                       const prefix = document.createRange();
-                       prefix.selectNodeContents(textRef.current);
-                       prefix.setEnd(range.startContainer, range.startOffset);
-                       const lead = raw.length - raw.trimStart().length;
-                       startOffset = prefix.toString().length + lead;
-                       endOffset = startOffset + trimmed.length;
-                     } catch {
-                       // ignore
-                     }
-                   }
-                   capturedSelectionRef.current = { text: trimmed, startOffset, endOffset };
+                   // Tooltip clears the browser selection before click.
+                   capturedSelectionRef.current = captureSelection();
                  }}
                  onClick={() => {
                    const hint = capturedSelectionRef.current;
@@ -415,26 +349,17 @@ const Reader: React.FC<ReaderProps> = ({
                    onOpenAudiobook(hint);
                  }}
                  aria-label="Listen to book"
-                 className="text-xs font-medium px-3 py-1.5 rounded-lg border border-indigo-500/50 text-indigo-400 hover:bg-indigo-500/15 transition-colors"
+                 className="control primary"
                >
-                 Listen
+                 <Headphones /> <span>Listen</span>
                </button>
              )}
-             {/* Font Size Controls */}
-             <div className="flex items-center gap-2 border rounded-lg px-2 py-1 border-current opacity-60">
-                <button onClick={() => setFontSize(s => Math.max(14, s - 2))} className="text-xs font-bold px-2">A-</button>
-                <span className="text-xs w-5 text-center">{fontSize}</span>
-                <button onClick={() => setFontSize(s => Math.min(36, s + 2))} className="text-sm font-bold px-2">A+</button>
+             <div className="size-controls">
+               <button onClick={() => setFontSize(s => Math.max(14, s - 2))} aria-label="Decrease font size">A−</button>
+               <span>{fontSize}</span>
+               <button onClick={() => setFontSize(s => Math.min(36, s + 2))} aria-label="Increase font size">A+</button>
              </div>
-
-             {/* Theme Toggle */}
-             <button onClick={toggleGlobalTheme} className="p-2 rounded-full hover:bg-black/10 transition-colors">
-               {isDarkModeGlobal ? (
-                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
-               ) : (
-                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>
-               )}
-             </button>
+             <ThemeControls isDarkMode={isDarkModeGlobal} toggleTheme={toggleGlobalTheme} isPaper={isPaper} togglePaper={togglePaper} />
           </div>
         </header>
       </div>
@@ -448,36 +373,23 @@ const Reader: React.FC<ReaderProps> = ({
           ref={containerRef}
           onScroll={handleScroll}
           onMouseUp={handleSelection}
-          className="h-full w-full overflow-x-auto overflow-y-hidden no-scrollbar flex items-center"
-          style={{
-             scrollBehavior: 'smooth',
-          }}
+          className="reader-pages h-full w-full overflow-x-auto overflow-y-hidden no-scrollbar flex items-center"
         >
-          {/* 
-            Paged Layout Logic:
-            - The container scrolls horizontally.
-            - We create columns equal to the page width (minus margins).
-            - The Gap is set to exactly 2x Margin. 
-              This effectively creates: [Margin][Text][Margin] | [Margin][Text][Margin]
-            - Padding on this div aligns the *first* page correctly.
-          */}
-          <div 
+          <div
              ref={textRef}
-             className="font-serif whitespace-pre-wrap"
+             className="reader-text font-serif whitespace-pre-wrap"
              onClick={handleTextClick}
              onMouseDown={() => { isDraggingRef.current = true; }}
              style={{
-               columnWidth: columnStyle.width,
-               columnGap: columnStyle.gap,
-               padding: columnStyle.padding,
                columnFill: 'auto',
                // Calc height to account for header/footer (approx 160px total buffer)
                // This ensures text doesn't flow under the UI elements
                height: 'calc(100% - 160px)', 
-               width: 'max-content',
+               width: '100%',
+               flexShrink: 0,
                fontSize: `${fontSize}px`,
                lineHeight: '1.7',
-               textAlign: 'justify'
+               overflowWrap: 'anywhere'
              }}
           >
              {contentMounted ? book.content : null}
@@ -487,7 +399,7 @@ const Reader: React.FC<ReaderProps> = ({
         {!isLayoutReady && (
           <div
             role="status"
-            className={`absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 ${isDarkModeGlobal ? 'bg-slate-900 text-slate-400' : 'bg-[#fdfbf7] text-slate-500'}`}
+            className="reader-loading absolute inset-0 z-10 flex flex-col items-center justify-center gap-3"
           >
             <svg className="animate-spin h-6 w-6" viewBox="0 0 24 24" aria-hidden="true">
               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"></circle>
@@ -498,13 +410,13 @@ const Reader: React.FC<ReaderProps> = ({
         )}
 
         {/* Click zones for page turning (Desktop/Mouse) */}
-        <div className="absolute inset-y-0 left-0 w-12 md:w-20 cursor-pointer hover:bg-black/5 z-0 hidden md:block" title="Previous Page" onClick={(e) => { e.stopPropagation(); turnPage('prev'); }}></div>
-        <div className="absolute inset-y-0 right-0 w-12 md:w-20 cursor-pointer hover:bg-black/5 z-0 hidden md:block" title="Next Page" onClick={(e) => { e.stopPropagation(); turnPage('next'); }}></div>
+        <div className="absolute inset-y-0 left-0 w-12 md:w-16 cursor-pointer hover:bg-black/5 z-0 hidden md:block" title="Previous Page" onClick={(e) => { e.stopPropagation(); turnPage('prev'); }}></div>
+        <div className="absolute inset-y-0 right-0 w-12 md:w-16 cursor-pointer hover:bg-black/5 z-0 hidden md:block" title="Next Page" onClick={(e) => { e.stopPropagation(); turnPage('next'); }}></div>
       </div>
 
       {/* Footer / Progress */}
       <div 
-        className={`absolute bottom-0 left-0 right-0 p-3 text-center text-xs z-20 transition-transform duration-300 ${showControls ? 'translate-y-0' : 'translate-y-full'} ${isDarkModeGlobal ? 'text-slate-500 bg-slate-900/90' : 'text-slate-400 bg-white/90'} border-t ${isDarkModeGlobal ? 'border-slate-800' : 'border-gray-100'}`}
+        className={`reader-footer absolute bottom-0 left-0 right-0 p-3 text-center text-xs z-20 transition-transform duration-300 ${showControls ? 'translate-y-0' : 'translate-y-full'}`}
       >
         Page {currentPage} of {totalPages} • {formatProgress(progress)}
         {progressSaveFailed && (
@@ -518,6 +430,13 @@ const Reader: React.FC<ReaderProps> = ({
         selection={selection}
         onTranslate={handleTranslate}
         onSpeak={handleSpeak}
+        onListenFromHere={onOpenAudiobook && (() => {
+          const hint = capturedSelectionRef.current;
+          if (!hint) return;
+          capturedSelectionRef.current = undefined;
+          clearSelection();
+          onOpenAudiobook({ ...hint, fromHere: true });
+        })}
         onClose={clearSelection}
         translation={translation}
         isPlaying={isPlaying}

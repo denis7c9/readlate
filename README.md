@@ -16,12 +16,14 @@ reading progress stay in `localStorage`.
 - Translate / Listen tooltip powered by Gemini (`gemini-2.5-flash` and
   `gemini-2.5-flash-preview-tts`)
 - Chunked audiobook generator (**Listen** button on every library card and in the reader toolbar):
+  - Click a word in the reader and choose **Listen from here** to preview up to 20 PDF pages, beginning with the sentence on that page. Check **Start at the selected word** to skip a heading or other text merged into the sentence. Books without page boundaries use up to 20,000 characters. The tooltip's **Listen** still speaks only the selection.
+  - In **By pages**, **Skip contents** can suggest a new starting page when the first 20 pages include an English or Russian contents heading and at least two dotted page references. The suggestion is local and optional. Check the preview before preparing audio. Use PDF page numbers here, since the reader's screen pages depend on font size and screen width.
   - Default mode: **Original → Translation** sentence-by-sentence (`EN1 → ~1s silence → RU1 → ~1s silence → EN2 → …`), plus **Translation only** and **Original only** (zero translation calls)
   - Uses `gemini-3.5-flash-lite` for batched ID-validated JSON translation and `gemini-3.8-flash-lite-tts` for speech
   - Prepares one part (~250–400 words) first, then a single-concurrency queue with cross-tab lock, **Pause**, **Resume** after `429` / network / quota interruptions, and per-part IndexedDB caching (translations saved before TTS; voice changes reuse cached translation)
   - Handles both WAV and raw 16-bit PCM responses and encodes MP3 in the browser via a lazy-loaded Web Worker (`@breezystack/lamejs`, streamed into one encoder for merged exports)
   - Reading progress (`lingoreader_progress`), audio preparation progress, and listening playback position stay completely independent; deleting a book clears its IndexedDB audio cache, and **Delete audio** clears only the audio
-- Light/dark theme following the system, with a manual override
+- Light/dark theme following the system, with a manual override and a warm **Paper** theme shared by the library, reader and audiobook panel
 
 ## Run locally
 

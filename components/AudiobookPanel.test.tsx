@@ -297,3 +297,53 @@ describe('Library and AudiobookPanel UI', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy());
   });
 });
+
+it('moves past contents only on request, preserving the manual page selector', async () => {
+  const content = ['Title', 'Contents First ... 3 Second ... 12', ...Array(24).fill('Chapter text.')].join('\n\n');
+  const book = { id: 'toc', title: 'Book', content, progress: 0, createdAt: 0 };
+  const provider = { translateSentences: vi.fn(), synthesizeSpeech: vi.fn() };
+  render(<AudiobookPanel book={book} targetLanguage="ru" isDarkMode={false} onClose={vi.fn()}
+    storeOverride={new MemoryAudiobookStore()} providerOverride={provider} />);
+  const button = screen.getByRole('button', { name: /Skip contents/ });
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  expect(screen.getByLabelText('Start page')).toHaveProperty('value', '1');
+  fireEvent.click(button);
+  expect(screen.getByLabelText('Start page')).toHaveProperty('value', '3');
+  expect(screen.getByLabelText('End page')).toHaveProperty('value', '22');
+  expect(provider.translateSentences).not.toHaveBeenCalled();
+  expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+});
+
+it('previews the sentence or the exact word and prepares only the chosen excerpt', async () => {
+  const content = 'Contents ... 1\n\nPreface. A ferry arrived. We boarded.\n\n';
+  const book = { id: 'ferry', title: 'Book', content, progress: 0, createdAt: 0 };
+  const startOffset = content.indexOf('ferry');
+  const store = new MemoryAudiobookStore();
+  const provider: AudiobookProvider = {
+    translateSentences: vi.fn<AudiobookProvider['translateSentences']>(async ({ sentences }) => sentences.map(s => ({ id: s.id, translation: 'Перевод' }))),
+    synthesizeSpeech: vi.fn(async () => makeWav()),
+  };
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() }));
+  const props = { book, targetLanguage: 'ru' as const, isDarkMode: false, onClose: vi.fn(),
+    storeOverride: store, providerOverride: provider, encodePartOverride: fakeEncode,
+    envFlagsOverride: { apiKeyPresent: true, freeTierConfirmed: true } };
+  const view = render(<AudiobookPanel {...props}
+    initialSelection={{ text: 'ferry', startOffset, endOffset: startOffset + 5, fromHere: true }} />);
+  expect(screen.getByText('“A ferry arrived. We boarded.”')).toBeTruthy();
+  const checkbox = screen.getByRole('checkbox');
+  await waitFor(() => expect(checkbox).toHaveProperty('disabled', false));
+  fireEvent.click(checkbox);
+  expect(screen.getByText('“ferry arrived. We boarded.”')).toBeTruthy();
+  expect(provider.translateSentences).not.toHaveBeenCalled();
+  const prepare = screen.getByRole('button', { name: 'Prepare first part' });
+  await waitFor(() => expect(prepare).toHaveProperty('disabled', false));
+  fireEvent.click(prepare);
+  await screen.findByRole('button', { name: 'Download part' });
+  expect(vi.mocked(provider.translateSentences).mock.calls[0][0].sentences.map(s => s.text))
+    .toEqual(['ferry arrived.', 'We boarded.']);
+  view.unmount();
+  render(<AudiobookPanel {...props} />);
+  await screen.findByRole('button', { name: 'Download part' });
+  expect(screen.getByText('“ferry arrived. We boarded.”')).toBeTruthy();
+  expect(provider.synthesizeSpeech).toHaveBeenCalledTimes(1);
+});

@@ -22,6 +22,7 @@ import {
   InitialSelectionHint,
   resolveInitialSelection,
   selectPageRange,
+  suggestAfterContents,
   suggestDefaultRange,
   validatePageRangeInput,
   validateSliceRangeInput,
@@ -109,6 +110,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   const provider = useMemo(() => providerOverride ?? new GeminiAudiobookProvider(), [providerOverride]);
   const envFlags = useMemo(() => envFlagsOverride ?? getBuildEnvFlags(), [envFlagsOverride]);
   const pageIndex = useMemo(() => buildBookPageIndex(book), [book]);
+  const afterContents = useMemo(() => suggestAfterContents(book.content, pageIndex), [book.content, pageIndex]);
   const contentHash = useMemo(() => hashText(book.content), [book.content]);
 
   const initialSelectionResult = useMemo(
@@ -125,7 +127,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
 
   const hasPages = pageIndex.pageCount > 0;
   const [selectionSource, setSelectionSource] = useState<SelectionSource>(() => {
-    if (initialSelectionResult?.selection) return 'selection';
+    if (initialSelectionResult?.selection) return initialSelectionResult.selection.source;
     return hasPages ? 'pages' : 'text-slice';
   });
 
@@ -194,7 +196,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   const preview = useMemo(() => getRangePreview(book.content, range), [book.content, range]);
   const estimate = useMemo(() => estimateQuota(parts, mode, ttsStrategy), [parts, mode, ttsStrategy]);
   const emptyPagesCount = useMemo(
-    () => (range.source === 'pages' && !rangeError ? countEmptyPagesInRange(book.content, pageIndex, range.startPage, range.endPage) : 0),
+    () => (!rangeError ? countEmptyPagesInRange(book.content, pageIndex, range.startPage, range.endPage) : 0),
     [book.content, pageIndex, range, rangeError],
   );
 
@@ -238,6 +240,16 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     shouldAutoPlayRef.current = false;
   };
 
+  const applyRange = (selected: TextRangeSelection) => {
+    setSelectionSource(selected.source);
+    setRangeError(null);
+    setRange(selected);
+    setSliceStartInput(String(selected.startOffset));
+    setSliceEndInput(String(selected.endOffset));
+    if (selected.startPage !== undefined) setPageStartInput(String(selected.startPage));
+    if (selected.endPage !== undefined) setPageEndInput(String(selected.endPage));
+  };
+
   const applySavedJobSelection = (job: AudiobookJobState) => {
     cancelPendingAutoAdvance();
     generationSeqRef.current += 1;
@@ -246,13 +258,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     setVoice(job.voice);
     setTtsStrategy(job.ttsStrategy);
     setLanguage(job.targetLanguage);
-    setRange(job.range);
-    setRangeError(null);
-    setSelectionSource(job.range.source);
-    if (job.range.startPage !== undefined) setPageStartInput(String(job.range.startPage));
-    if (job.range.endPage !== undefined) setPageEndInput(String(job.range.endPage));
-    setSliceStartInput(String(job.range.startOffset));
-    setSliceEndInput(String(job.range.endOffset));
+    applyRange(job.range);
     setJobState(normalizeRestoredJobState(job));
     if (savedPlaybackRef.current && savedPlaybackRef.current.jobId === job.id) {
       setSelectedPartNumber(savedPlaybackRef.current.partNumber);
@@ -296,23 +302,12 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           // Prefer restoring the most recent unfinished job so Resume works immediately after reload,
           // including its exact saved language even if the library's global language changed.
           const unfinished = normalizedJobs.find(j => j.status !== 'completed');
-          if (unfinished) {
-            setMode(unfinished.mode);
-            setVoice(unfinished.voice);
-            setTtsStrategy(unfinished.ttsStrategy);
-            setLanguage(unfinished.targetLanguage);
-            setRange(unfinished.range);
-            setRangeError(null);
-            setSelectionSource(unfinished.range.source);
-            if (unfinished.range.startPage !== undefined) setPageStartInput(String(unfinished.range.startPage));
-            if (unfinished.range.endPage !== undefined) setPageEndInput(String(unfinished.range.endPage));
-            setSliceStartInput(String(unfinished.range.startOffset));
-            setSliceEndInput(String(unfinished.range.endOffset));
-            setJobState(unfinished);
-            if (savedPlaybackRef.current && savedPlaybackRef.current.jobId === unfinished.id) {
-              setSelectedPartNumber(savedPlaybackRef.current.partNumber);
-              pendingSeekRef.current = { ...savedPlaybackRef.current };
-            }
+          const finishedBook = normalizedJobs.find(j => j.range.source === 'from-here' &&
+            j.range.endOffset === progress?.lastCompletedEndOffset &&
+            (j.range.endPage === pageIndex.pageCount || j.range.endOffset === book.content.length));
+          const restored = unfinished ?? finishedBook;
+          if (restored) {
+            applySavedJobSelection(restored);
           } else if (progress && progress.lastCompletedEndOffset > 0) {
             const suggested = suggestDefaultRange(
               book.content,
@@ -321,11 +316,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
               progress.lastCompletedEndPage,
               AUDIOBOOK_DEFAULT_MAX_PAGES,
             );
-            setRange(suggested);
-            if (suggested.startPage !== undefined) setPageStartInput(String(suggested.startPage));
-            if (suggested.endPage !== undefined) setPageEndInput(String(suggested.endPage));
-            setSliceStartInput(String(suggested.startOffset));
-            setSliceEndInput(String(suggested.endOffset));
+            applyRange(suggested);
           }
         }
       } catch {
@@ -497,19 +488,11 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     setRange(validated.selection);
   };
 
-  const handleSelectNext20 = () => {
-    if (!hasPages || isRunning) return;
-    const currentEnd = range.endPage ?? 0;
-    const nextStart = currentEnd < pageIndex.pageCount ? currentEnd + 1 : 1;
+  const selectBatch = (nextStart: number) => {
+    if (!hasPages || isRunning || nextStart > pageIndex.pageCount) return;
     const nextEnd = Math.min(pageIndex.pageCount, nextStart + AUDIOBOOK_DEFAULT_MAX_PAGES - 1);
     const next = selectPageRange(pageIndex, nextStart, nextEnd);
-    if (next) {
-      setSelectionSource('pages');
-      setRangeError(null);
-      setRange(next);
-      setPageStartInput(String(next.startPage));
-      setPageEndInput(String(next.endPage));
-    }
+    if (next) applyRange(next);
   };
 
   const handleLanguageChange = (nextCode: LanguageCode) => {
@@ -716,6 +699,8 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   const isIncomplete = contiguousReady.length > 0 && contiguousReady.length < parts.length;
   const activePartPlan = parts.find(p => p.partNumber === selectedPartNumber);
   const selectedLanguageLabel = LANGUAGES.find(l => l.code === language)?.native ?? language;
+  const readerRange = initialSelectionResult?.selection;
+  const anchor = initialSelection?.startOffset;
 
   const panelBg = isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900';
   const subBg = isDarkMode ? 'bg-slate-800/70 border-slate-700' : 'bg-slate-50 border-slate-200';
@@ -726,7 +711,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6"
+      className="audiobook fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label={`Listen to ${book.title}`}
@@ -740,7 +725,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           <div className="min-w-0 flex-1">
             <h2 className="text-lg sm:text-xl font-bold font-serif break-words">{book.title}</h2>
             <p className={`text-xs mt-1 ${textSub}`}>
-              Free-tier chunked audiobook · Models: {AUDIOBOOK_TRANSLATION_MODEL} &amp; {AUDIOBOOK_TTS_MODEL}
+              Audiobook
             </p>
           </div>
           <button
@@ -753,6 +738,203 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
             Close
           </button>
         </div>
+
+        {/* Range selector */}
+        <section className={`rounded-xl border p-4 mb-4 ${subBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-sm font-semibold">1. Choose excerpt</h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {hasPages && (
+                <span className={`px-2 py-0.5 rounded-full border ${
+                  pageIndex.precision === 'exact'
+                    ? 'border-emerald-600/50 text-emerald-500'
+                    : 'border-amber-600/50 text-amber-500'
+                }`}>
+                  {pageIndex.precision === 'exact'
+                    ? `Exact PDF pages (${pageIndex.pageCount})`
+                    : `Approximate page numbers (${pageIndex.pageCount})`}
+                </span>
+              )}
+              {!hasPages && (
+                <span className="px-2 py-0.5 rounded-full border border-slate-500/50 text-slate-400">
+                  No page breaks found — select by text range
+                </span>
+              )}
+              {range.endPage !== undefined && range.endPage < pageIndex.pageCount && (
+                <button
+                  type="button"
+                  disabled={controlsLocked}
+                  onClick={() => selectBatch((range.endPage ?? 0) + 1)}
+                  className="px-2 py-0.5 rounded border border-indigo-500/50 text-indigo-400 hover:bg-indigo-500/10 disabled:opacity-50"
+                >
+                  Next {AUDIOBOOK_DEFAULT_MAX_PAGES} pages
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 mb-3 text-xs">
+            {hasPages && (
+              <button
+                type="button"
+                disabled={controlsLocked}
+                onClick={() => {
+                  setSelectionSource('pages');
+                  applyPageRange(pageStartInput, pageEndInput);
+                }}
+                className={`px-2.5 py-1 rounded-md border disabled:opacity-50 ${selectionSource === 'pages' ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40'}`}
+              >
+                By pages
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={controlsLocked}
+              onClick={() => {
+                setSelectionSource('text-slice');
+                applySliceRange(sliceStartInput, sliceEndInput);
+              }}
+              className={`px-2.5 py-1 rounded-md border disabled:opacity-50 ${selectionSource === 'text-slice' ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40'}`}
+            >
+              By text offset
+            </button>
+            {readerRange && (
+              <button
+                type="button"
+                disabled={controlsLocked}
+                onClick={() => applyRange(readerRange)}
+                className={`px-2.5 py-1 rounded-md border disabled:opacity-50 ${selectionSource === readerRange.source ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40'}`}
+              >
+                {readerRange.source === 'from-here' ? 'Listen from here' : 'From reader selection'}
+              </button>
+            )}
+          </div>
+
+          {selectionSource === 'from-here' ? (
+            <div className="text-sm mb-3 space-y-2">
+              <p className="font-medium">
+                {range.startPage !== undefined
+                  ? `From page ${range.startPage} through page ${range.endPage}`
+                  : `From here · ${(range.endOffset - range.startOffset).toLocaleString()} characters`}
+              </p>
+              {readerRange?.source === 'from-here' && anchor !== undefined &&
+                anchor > readerRange.startOffset && range.endOffset === readerRange.endOffset &&
+                (range.startOffset === anchor || range.startOffset === readerRange.startOffset) && (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" disabled={controlsLocked} checked={range.startOffset === anchor}
+                    onChange={event => applyRange(event.target.checked ? { ...readerRange, startOffset: anchor } : readerRange)} />
+                  Start at the selected word instead of the sentence
+                </label>
+              )}
+            </div>
+          ) : selectionSource === 'pages' && hasPages ? (
+            <div className="flex flex-wrap items-center gap-3 text-sm mb-3">
+              <label className="flex items-center gap-1.5">
+                <span className={textSub}>From page</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={pageIndex.pageCount}
+                  value={pageStartInput}
+                  disabled={controlsLocked}
+                  onChange={e => applyPageRange(e.target.value, pageEndInput)}
+                  aria-label="Start page"
+                  className={`${inputCls} w-20 disabled:opacity-50`}
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className={textSub}>to</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={pageIndex.pageCount}
+                  value={pageEndInput}
+                  disabled={controlsLocked}
+                  onChange={e => applyPageRange(pageStartInput, e.target.value)}
+                  aria-label="End page"
+                  className={`${inputCls} w-20 disabled:opacity-50`}
+                />
+              </label>
+              <span className={`text-xs ${textSub}`}>of {pageIndex.pageCount} (max {AUDIOBOOK_DEFAULT_MAX_PAGES} per batch)</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 text-sm mb-3">
+              <label className="flex items-center gap-1.5">
+                <span className={textSub}>Start char</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={book.content.length}
+                  value={sliceStartInput}
+                  disabled={controlsLocked}
+                  onChange={e => applySliceRange(e.target.value, sliceEndInput)}
+                  aria-label="Start character offset"
+                  className={`${inputCls} w-28 disabled:opacity-50`}
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className={textSub}>End char</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={book.content.length}
+                  value={sliceEndInput}
+                  disabled={controlsLocked}
+                  onChange={e => applySliceRange(sliceStartInput, e.target.value)}
+                  aria-label="End character offset"
+                  className={`${inputCls} w-28 disabled:opacity-50`}
+                />
+              </label>
+              <span className={`text-xs ${textSub}`}>of {book.content.length.toLocaleString()}</span>
+            </div>
+          )}
+
+          {afterContents && selectionSource === 'pages' && !rangeError && (range.startPage ?? 1) < afterContents && (
+            <button type="button" className="control mb-3" disabled={controlsLocked}
+              onClick={() => selectBatch(afterContents)}>
+              Skip contents · Start on page {afterContents}
+            </button>
+          )}
+          {rangeError && (
+            <div role="alert" className="mb-2 rounded-lg border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-400">
+              {rangeError}
+            </div>
+          )}
+          {lastCompletedEnd && lastCompletedEnd.offset > 0 && (
+            <p className={`text-xs mb-2 ${textSub}`}>
+              Last fully completed range ended at {lastCompletedEnd.page ? `page ${lastCompletedEnd.page}` : `character ${lastCompletedEnd.offset.toLocaleString()}`}.
+            </p>
+          )}
+          {emptyPagesCount > 0 && (
+            <p className="text-xs text-amber-500 mb-2">
+              {emptyPagesCount} blank page(s) in this range will be kept in numbering and skipped when splitting.
+            </p>
+          )}
+          {pageIndex.precision === 'approximate' && (selectionSource === 'pages' || selectionSource === 'from-here') && (
+            <p className="text-xs text-amber-500 mb-2">
+              Legacy book: page boundaries were estimated from blank-line breaks and may drift if PDF text contains internal paragraphs.
+            </p>
+          )}
+
+          {!rangeError && (preview.isEmpty ? (
+            <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-400">
+              This selection contains no readable text. Choose a different page range or text slice before starting.
+            </div>
+          ) : (
+            <div className="space-y-1.5 text-xs">
+              <div>
+                <span className={`font-semibold ${textSub}`}>Start: </span>
+                <span className="font-serif italic break-words">&ldquo;{preview.startPreview}&rdquo;</span>
+              </div>
+              {preview.endPreview !== preview.startPreview && (
+                <div>
+                  <span className={`font-semibold ${textSub}`}>End: </span>
+                  <span className="font-serif italic break-words">&ldquo;{preview.endPreview}&rdquo;</span>
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
 
         {/* Free tier & API key safety banner */}
         {generationBlocked && (
@@ -821,184 +1003,6 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           Reading position in the book is never changed by listening.
         </div>
 
-        {/* Range selector */}
-        <section className={`rounded-xl border p-4 mb-4 ${subBg}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 className="text-sm font-semibold">1. Choose excerpt</h3>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {hasPages && (
-                <span className={`px-2 py-0.5 rounded-full border ${
-                  pageIndex.precision === 'exact'
-                    ? 'border-emerald-600/50 text-emerald-500'
-                    : 'border-amber-600/50 text-amber-500'
-                }`}>
-                  {pageIndex.precision === 'exact'
-                    ? `Exact PDF pages (${pageIndex.pageCount})`
-                    : `Approximate page numbers (${pageIndex.pageCount})`}
-                </span>
-              )}
-              {!hasPages && (
-                <span className="px-2 py-0.5 rounded-full border border-slate-500/50 text-slate-400">
-                  No page breaks found — select by text range
-                </span>
-              )}
-              {hasPages && (
-                <button
-                  type="button"
-                  disabled={controlsLocked}
-                  onClick={handleSelectNext20}
-                  className="px-2 py-0.5 rounded border border-indigo-500/50 text-indigo-400 hover:bg-indigo-500/10 disabled:opacity-50"
-                >
-                  Next {AUDIOBOOK_DEFAULT_MAX_PAGES} pages
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2 mb-3 text-xs">
-            {hasPages && (
-              <button
-                type="button"
-                disabled={controlsLocked}
-                onClick={() => {
-                  setSelectionSource('pages');
-                  applyPageRange(pageStartInput, pageEndInput);
-                }}
-                className={`px-2.5 py-1 rounded-md border disabled:opacity-50 ${selectionSource === 'pages' ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40'}`}
-              >
-                By pages
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={controlsLocked}
-              onClick={() => {
-                setSelectionSource('text-slice');
-                applySliceRange(sliceStartInput, sliceEndInput);
-              }}
-              className={`px-2.5 py-1 rounded-md border disabled:opacity-50 ${selectionSource === 'text-slice' ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40'}`}
-            >
-              By text offset
-            </button>
-            {initialSelectionResult?.selection && (
-              <button
-                type="button"
-                disabled={controlsLocked}
-                onClick={() => {
-                  setSelectionSource('selection');
-                  setRangeError(null);
-                  setRange(initialSelectionResult.selection!);
-                }}
-                className={`px-2.5 py-1 rounded-md border disabled:opacity-50 ${selectionSource === 'selection' ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40'}`}
-              >
-                From reader selection
-              </button>
-            )}
-          </div>
-
-          {selectionSource === 'pages' && hasPages ? (
-            <div className="flex flex-wrap items-center gap-3 text-sm mb-3">
-              <label className="flex items-center gap-1.5">
-                <span className={textSub}>From page</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={pageIndex.pageCount}
-                  value={pageStartInput}
-                  disabled={controlsLocked}
-                  onChange={e => applyPageRange(e.target.value, pageEndInput)}
-                  aria-label="Start page"
-                  className={`${inputCls} w-20 disabled:opacity-50`}
-                />
-              </label>
-              <label className="flex items-center gap-1.5">
-                <span className={textSub}>to</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={pageIndex.pageCount}
-                  value={pageEndInput}
-                  disabled={controlsLocked}
-                  onChange={e => applyPageRange(pageStartInput, e.target.value)}
-                  aria-label="End page"
-                  className={`${inputCls} w-20 disabled:opacity-50`}
-                />
-              </label>
-              <span className={`text-xs ${textSub}`}>of {pageIndex.pageCount} (max {AUDIOBOOK_DEFAULT_MAX_PAGES} per batch)</span>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3 text-sm mb-3">
-              <label className="flex items-center gap-1.5">
-                <span className={textSub}>Start char</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={book.content.length}
-                  value={sliceStartInput}
-                  disabled={controlsLocked}
-                  onChange={e => applySliceRange(e.target.value, sliceEndInput)}
-                  aria-label="Start character offset"
-                  className={`${inputCls} w-28 disabled:opacity-50`}
-                />
-              </label>
-              <label className="flex items-center gap-1.5">
-                <span className={textSub}>End char</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={book.content.length}
-                  value={sliceEndInput}
-                  disabled={controlsLocked}
-                  onChange={e => applySliceRange(sliceStartInput, e.target.value)}
-                  aria-label="End character offset"
-                  className={`${inputCls} w-28 disabled:opacity-50`}
-                />
-              </label>
-              <span className={`text-xs ${textSub}`}>of {book.content.length.toLocaleString()}</span>
-            </div>
-          )}
-
-          {rangeError && (
-            <div role="alert" className="mb-2 rounded-lg border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-400">
-              {rangeError}
-            </div>
-          )}
-          {lastCompletedEnd && lastCompletedEnd.offset > 0 && (
-            <p className={`text-xs mb-2 ${textSub}`}>
-              Last fully completed range ended at {lastCompletedEnd.page ? `page ${lastCompletedEnd.page}` : `character ${lastCompletedEnd.offset.toLocaleString()}`}.
-            </p>
-          )}
-          {emptyPagesCount > 0 && (
-            <p className="text-xs text-amber-500 mb-2">
-              {emptyPagesCount} blank page(s) in this range will be kept in numbering and skipped when splitting.
-            </p>
-          )}
-          {pageIndex.precision === 'approximate' && selectionSource === 'pages' && (
-            <p className="text-xs text-amber-500 mb-2">
-              Legacy book: page boundaries were estimated from blank-line breaks and may drift if PDF text contains internal paragraphs.
-            </p>
-          )}
-
-          {!rangeError && (preview.isEmpty ? (
-            <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-400">
-              This selection contains no readable text. Choose a different page range or text slice before starting.
-            </div>
-          ) : (
-            <div className="space-y-1.5 text-xs">
-              <div>
-                <span className={`font-semibold ${textSub}`}>Start: </span>
-                <span className="font-serif italic break-words">&ldquo;{preview.startPreview}&rdquo;</span>
-              </div>
-              {preview.endPreview !== preview.startPreview && (
-                <div>
-                  <span className={`font-semibold ${textSub}`}>End: </span>
-                  <span className="font-serif italic break-words">&ldquo;{preview.endPreview}&rdquo;</span>
-                </div>
-              )}
-            </div>
-          ))}
-        </section>
-
         {/* Mode & Settings */}
         <section className={`rounded-xl border p-4 mb-4 ${subBg}`}>
           <h3 className="text-sm font-semibold mb-3">2. Mode, language &amp; voice</h3>
@@ -1066,7 +1070,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           </div>
 
           <p className={`text-xs mt-2.5 ${textSub}`}>
-            Target language: <strong className="text-inherit">{selectedLanguageLabel}</strong>
+            Models: {AUDIOBOOK_TRANSLATION_MODEL} &amp; {AUDIOBOOK_TTS_MODEL}. Target language: <strong className="text-inherit">{selectedLanguageLabel}</strong>
             {language !== targetLanguage && (
               <span className="ml-1 text-amber-500">
                 (restored from saved job; library default is {LANGUAGES.find(l => l.code === targetLanguage)?.native ?? targetLanguage})

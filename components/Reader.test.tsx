@@ -323,3 +323,29 @@ it('captures exact selection offsets before Tooltip clears selection on Listen c
     Range.prototype.getBoundingClientRect = origGetRect;
   }
 });
+
+it('opens Listen from here at the selected occurrence without speaking the word', async () => {
+  const { generateSpeech } = await import('../services/geminiService');
+  vi.mocked(generateSpeech).mockClear();
+  const onOpenAudiobook = vi.fn();
+  const content = 'Repeated word. Middle text. Repeated word.';
+  const book = { id: 'book', title: 'Book', content, progress: 0, createdAt: 0 };
+  render(<Reader book={book} onBack={vi.fn()} isDarkModeGlobal={false} toggleGlobalTheme={vi.fn()}
+    targetLanguage="ru" onOpenAudiobook={onOpenAudiobook} />);
+  const element = await screen.findByText(content);
+  const start = content.lastIndexOf('word');
+  const range = document.createRange();
+  range.setStart(element.firstChild!, start);
+  range.setEnd(element.firstChild!, start + 4);
+  Object.defineProperty(range, 'getBoundingClientRect', { value: () => ({ top: 88, left: 20, width: 40 }) });
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(element);
+  const button = screen.getByRole('button', { name: 'Listen from here' });
+  fireEvent.mouseDown(button);
+  window.getSelection()!.removeAllRanges();
+  fireEvent.click(button);
+  expect(onOpenAudiobook).toHaveBeenCalledWith({ text: 'word', startOffset: start, endOffset: start + 4, fromHere: true });
+  expect(generateSpeech).not.toHaveBeenCalled();
+  expect(screen.queryByRole('group', { name: 'Selected text' })).toBeNull();
+});

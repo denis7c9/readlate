@@ -36,10 +36,25 @@ describe('theme preference', () => {
     expect(isDark()).toBe(false);
   });
 
-  it.each(['dark', 'light'])('keeps saved %s preference over the system', theme => {
+  it('switches Paper on and off and respects the explicit choice', () => {
+    const changeSystem = mockSystemTheme(true);
+    render(<App />);
+    const paper = screen.getByRole('button', { name: 'Paper' });
+    fireEvent.click(paper);
+    expect(isDark()).toBe(false);
+    expect(localStorage.getItem('lingoreader_theme')).toBe('paper');
+    changeSystem(false);
+    changeSystem(true);
+    expect(document.documentElement.classList.contains('paper')).toBe(true);
+    fireEvent.click(paper);
+    expect(localStorage.getItem('lingoreader_theme')).toBe('light');
+  });
+
+  it.each(['dark', 'light', 'paper'])('keeps saved %s preference over the system', theme => {
     localStorage.setItem('lingoreader_theme', theme);
     const changeSystem = mockSystemTheme(theme !== 'dark');
     render(<App />);
+    expect(document.documentElement.classList.contains('paper')).toBe(theme === 'paper');
     expect(isDark()).toBe(theme === 'dark');
     changeSystem(true);
     changeSystem(false);

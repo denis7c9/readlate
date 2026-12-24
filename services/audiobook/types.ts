@@ -9,7 +9,7 @@ export type AudiobookVoice = 'Puck' | 'Kore' | 'Charon' | 'Fenrir' | 'Aoede';
 
 export type RangePrecision = 'exact' | 'approximate' | 'none';
 
-export type SelectionSource = 'pages' | 'text-slice' | 'selection';
+export type SelectionSource = 'pages' | 'text-slice' | 'selection' | 'from-here';
 
 export interface BookPageIndex {
   precision: RangePrecision;

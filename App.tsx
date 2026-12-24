@@ -15,7 +15,7 @@ const App: React.FC = () => {
   const [audiobookTarget, setAudiobookTarget] = useState<{ book: Book; selection?: InitialSelectionHint } | null>(null);
   const lastListenTriggerRef = useRef<HTMLElement | null>(null);
   const [books, setBooks] = useState<Book[]>(getBooks);
-  const { isDarkMode, toggleTheme } = useTheme();
+  const { isDarkMode, toggleTheme, isPaper, togglePaper } = useTheme();
   const [targetLanguage, setTargetLanguageState] = useState<LanguageCode>(getTargetLanguage);
 
   const openAudiobook = (book: Book, selection?: InitialSelectionHint) => {
@@ -60,6 +60,8 @@ const App: React.FC = () => {
           onBack={handleBack} 
           isDarkModeGlobal={isDarkMode}
           toggleGlobalTheme={toggleTheme}
+          isPaper={isPaper}
+          togglePaper={togglePaper}
           targetLanguage={targetLanguage}
           isModalOpen={Boolean(audiobookTarget)}
           onOpenAudiobook={(selection) => openAudiobook(currentBook, selection)}
@@ -72,6 +74,8 @@ const App: React.FC = () => {
           onRefresh={refreshLibrary} 
           isDarkMode={isDarkMode}
           toggleTheme={toggleTheme}
+          isPaper={isPaper}
+          togglePaper={togglePaper}
           targetLanguage={targetLanguage}
           onChangeTargetLanguage={changeTargetLanguage}
         />

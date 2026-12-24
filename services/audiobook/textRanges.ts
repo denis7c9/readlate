@@ -1,6 +1,9 @@
 import type { Book, PdfPageRange } from '../../types';
 import type { BookPageIndex, TextRangeSelection } from './types';
 import { AUDIOBOOK_DEFAULT_MAX_PAGES } from './config';
+import { splitIntoSentences } from './sentences';
+
+const DEFAULT_SLICE_CHARS = 20_000;
 
 /**
  * Resolves exact page boundaries (new PDFs) or recovers approximate page
@@ -80,6 +83,7 @@ export const selectPageRange = (
 
 export interface InitialSelectionHint {
   text: string;
+  fromHere?: boolean;
   startOffset?: number;
   endOffset?: number;
 }
@@ -165,7 +169,7 @@ export interface SelectionResolution {
   error?: string;
 }
 
-export const resolveInitialSelection = (
+const locateSelection = (
   content: string,
   index: BookPageIndex,
   hint: InitialSelectionHint,
@@ -223,6 +227,55 @@ export const resolveInitialSelection = (
   };
 };
 
+export const resolveInitialSelection = (
+  content: string,
+  index: BookPageIndex,
+  hint: InitialSelectionHint,
+  maxPages = AUDIOBOOK_DEFAULT_MAX_PAGES,
+): SelectionResolution => {
+  const resolved = locateSelection(content, index, hint);
+  if (!hint.fromHere || !resolved.selection) return resolved;
+
+  const { startOffset: anchor, startPage } = resolved.selection;
+  const page = startPage ? index.pages[startPage - 1] : undefined;
+  // Never reach back into an earlier page (often unpunctuated front matter).
+  const blockStart = page?.start ?? content.lastIndexOf('\n', anchor) + 1;
+  const blockEnd = page?.end ?? Math.min(content.length, anchor + 1);
+  const sentences = splitIntoSentences(content.slice(blockStart, blockEnd), blockStart);
+  const sentence = sentences.find(s => s.startOffset <= anchor && anchor < s.endOffset);
+  const startOffset = sentence && (page || anchor - sentence.startOffset < DEFAULT_SLICE_CHARS)
+    ? sentence.startOffset : anchor;
+  const last = startPage ? index.pages[Math.min(index.pageCount, startPage + maxPages - 1) - 1] : undefined;
+  return {
+    selection: {
+      source: 'from-here',
+      startOffset,
+      endOffset: last?.end ?? Math.min(content.length, startOffset + DEFAULT_SLICE_CHARS),
+      startPage,
+      endPage: last?.page,
+      precision: index.precision,
+    },
+  };
+};
+
+/** Suggest only a page to preview. Never remove pages or change the default range. */
+export const suggestAfterContents = (content: string, index: BookPageIndex): number | undefined => {
+  let inContents = false;
+  for (const page of index.pages.slice(0, AUDIOBOOK_DEFAULT_MAX_PAGES)) {
+    const text = content.slice(page.start, page.end).trim();
+    if (!text) continue;
+    const heading = /^(?:\d+\s+)?(?:(?:table of )?contents|оглавление|содержание)(?:\s|$)/iu.test(text);
+    if (!inContents && !heading) continue;
+    const references = text.match(/(?:\.{3}|…|(?:\.\s){3})\s*\d+/g)?.length ?? 0;
+    if (!inContents) {
+      if (heading && references >= 2) inContents = true;
+    } else if (!heading && references === 0) {
+      return page.page;
+    }
+  }
+  return undefined;
+};
+
 /**
  * Suggests the default range (up to 20 pages) starting right after the last
  * fully prepared page/offset.
@@ -236,7 +289,7 @@ export const suggestDefaultRange = (
   initialSelection?: InitialSelectionHint,
 ): TextRangeSelection => {
   if (initialSelection && initialSelection.text.trim().length > 0) {
-    const resolved = resolveInitialSelection(content, index, initialSelection);
+    const resolved = resolveInitialSelection(content, index, initialSelection, maxPages);
     if (resolved.selection) return resolved.selection;
   }
 
@@ -254,9 +307,8 @@ export const suggestDefaultRange = (
   }
 
   const safeStart = Math.max(0, Math.min(lastCompletedEndOffset, content.length));
-  const defaultSliceChars = 20_000;
   const startOffset = safeStart < content.length ? safeStart : 0;
-  const endOffset = Math.min(content.length, startOffset + defaultSliceChars);
+  const endOffset = Math.min(content.length, startOffset + DEFAULT_SLICE_CHARS);
   return {
     source: 'text-slice',
     startOffset,
