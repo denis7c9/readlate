@@ -44,12 +44,26 @@ npm run dev
 
 ## Local audiobook speech
 
-Run `npm run piper` from the repository on the same computer as the browser.
-The launcher uses a POSIX shell and Python with venv and pip (tested on Linux
-with Python 3.12). The first run downloads [Piper](https://github.com/OHF-Voice/piper1-gpl)
+Run Piper on the same computer as the browser. It needs a POSIX shell and
+Python with venv and pip (tested on Linux with Python 3.12).
+The first run downloads [Piper](https://github.com/OHF-Voice/piper1-gpl)
 and two [voices](https://huggingface.co/rhasspy/piper-voices) into the ignored
 `.piper.local/` directory. They are separate downloads with their own licenses.
-Keep the terminal open while preparing audio. Stop the service with Ctrl+C.
+
+On Linux with a systemd user session and XDG desktop tools, run
+`./scripts/readlate --install` once from this checkout. Open **Readlate**
+from the application menu or desktop, or run `./scripts/readlate` directly.
+It starts Piper in the background, checks for local Ollama models and opens
+the hosted reader in the default browser. It reuses a running Piper service.
+Keep this checkout in place and rerun the installer if you move it.
+
+- Use `./scripts/readlate --no-open` to start Piper and see the available
+  voices and translation models without opening a browser.
+- Use **Stop Piper** from the shortcut menu or `./scripts/readlate --stop`
+  to stop the background service. Closing the tab leaves it running.
+  The launcher does not enable login startup or start or stop Ollama.
+- For a foreground session, run `npm run piper` instead. Keep the terminal
+  open while preparing audio and stop the service with Ctrl+C.
 
 1. Open [Readlate](https://denis1011101.github.io/readlate/) or the local app at
    `http://localhost:3000` or `http://127.0.0.1:3000`. Keep using the same origin

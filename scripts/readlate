@@ -1,0 +1,140 @@
+#!/usr/bin/python3 -B
+"""Linux desktop launcher for the hosted reader and its local speech service."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+
+from local_translation import MODELS
+
+ROOT = Path(__file__).resolve().parents[1]
+ORIGIN = "https://denis1011101.github.io"
+UNIT = "readlate-piper.service"
+
+
+def notify(message):
+    print(message, flush=True)
+    if not sys.stdout.isatty() and shutil.which("notify-send"):
+        subprocess.run(["notify-send", "Readlate", message], check=False)
+
+
+def install():
+    if any(char in str(ROOT) for char in '\n\r"\\`$%'):
+        raise RuntimeError("Choose a simpler repository path for the desktop shortcut.")
+    desktop = Path(subprocess.check_output(["xdg-user-dir", "DESKTOP"], text=True).strip())
+    applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
+    applications.mkdir(parents=True, exist_ok=True)
+    targets = [applications / "readlate.desktop"]
+    if desktop.is_dir() and desktop != Path.home():
+        targets.append(desktop / "readlate.desktop")
+    entry = f"""[Desktop Entry]
+Type=Application
+Name=Readlate
+Comment=Read books with local Piper speech
+Exec="{ROOT}/scripts/readlate"
+Icon={ROOT}/public/favicon.svg
+Terminal=false
+Categories=Education;Literature;
+Actions=Stop;
+X-Readlate-Launcher=true
+
+[Desktop Action Stop]
+Name=Stop Piper
+Name[ru]=Остановить Piper
+Exec="{ROOT}/scripts/readlate" --stop
+"""
+    for path in targets:
+        if path.is_symlink() or (path.exists() and "X-Readlate-Launcher=true" not in path.read_text().splitlines()):
+            raise RuntimeError(f"Existing shortcut left untouched: {path}")
+        path.write_text(entry)
+        path.chmod(0o755)
+        if path.parent == desktop and shutil.which("gio"):
+            subprocess.run(["gio", "set", str(path), "metadata::trusted", "true"], check=False)
+        print(path)
+
+
+def query(port, path):
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", path, headers={"Origin": ORIGIN} if port == 8765 else {})
+        response = connection.getresponse()
+        if response.status == 200:
+            return json.loads(response.read(1024 * 1024))
+    except (OSError, HTTPException, ValueError):
+        pass
+    finally:
+        connection.close()
+
+
+def active():
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT]).returncode == 0
+
+
+def installed_voices():
+    voices = query(8765, "/voices")
+    if isinstance(voices, list) and all(isinstance(name, str) for name in voices):
+        return voices
+
+
+def ensure_piper():
+    if voices := installed_voices():
+        return voices
+    if not active():
+        # A named transient service also serializes simultaneous desktop launches.
+        started = subprocess.run(["systemd-run", "--user", "--collect", "--quiet",
+                                  f"--unit={UNIT}", "/bin/sh", str(ROOT / "scripts/piper.sh")])
+        if started.returncode and not active():
+            raise RuntimeError("Cannot start Piper. Check systemd --user or run npm run piper.")
+    start = time.monotonic()
+    notified = False
+    while active() and time.monotonic() - start < 300:
+        if voices := installed_voices():
+            return voices
+        if not notified and time.monotonic() - start >= 3:
+            notify("Starting Piper. The first launch downloads two voices.")
+            notified = True
+        time.sleep(1 if notified else 0.25)
+    raise RuntimeError(f"Piper is not ready. Check journalctl --user -u {UNIT}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--install", action="store_true", help="add desktop and application shortcuts")
+    options.add_argument("--stop", action="store_true", help="stop the launcher's Piper service")
+    options.add_argument("--no-open", action="store_true", help="start Piper without opening a browser")
+    args = parser.parse_args()
+    if args.install:
+        return install()
+    if args.stop:
+        if active():
+            subprocess.run(["systemctl", "--user", "stop", UNIT], check=True)
+            notify("Piper stopped.")
+        return
+    print("Piper:", ", ".join(ensure_piper()))
+    tags = query(11434, "/api/tags")
+    if not isinstance(tags, dict):
+        notify("Ollama is unavailable. You can still listen to the original with Piper.")
+    else:
+        installed = {item.get("name") for item in tags.get("models", [])}
+        models = [model for model in MODELS if model in installed]
+        if models:
+            print("Ollama:", ", ".join(models))
+        else:
+            notify("No supported translation model installed. You can still use Piper.")
+    if not args.no_open:
+        subprocess.run(["xdg-open", ORIGIN + "/readlate/"], check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        notify(str(error))
+        sys.exit(1)
