@@ -85,7 +85,7 @@ export interface PartAudioRecord {
   mode: AudiobookMode;
   targetLanguage: LanguageCode;
   ttsModel: string;
-  voice: AudiobookVoice;
+  voice: string;
   ttsStrategy: BilingualTtsStrategy;
   pauseMs: number;
   pipelineVersion: number;
@@ -133,6 +133,7 @@ export interface AudiobookJobError {
 }
 
 export interface AudiobookJobState {
+  piper?: PiperVoices;
   id: string;
   bookId: string;
   range: TextRangeSelection;
@@ -169,7 +170,13 @@ export interface BookAudioProgressRecord {
   updatedAt: number;
 }
 
+export interface PiperVoices {
+  original: string;
+  translation: string;
+}
+
 export interface AudiobookConfig {
+  piper?: PiperVoices;
   mode: AudiobookMode;
   targetLanguage: LanguageCode;
   voice: AudiobookVoice;

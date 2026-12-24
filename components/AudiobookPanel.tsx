@@ -27,6 +27,7 @@ import {
   validatePageRangeInput,
   validateSliceRangeInput,
 } from '../services/audiobook/textRanges';
+import { activeVoices, DEFAULT_PIPER_VOICES, listPiperVoices, needsGemini } from '../services/audiobook/piper';
 import { estimateQuota, planAudiobookParts } from '../services/audiobook/chunker';
 import { buildAudiobookFilename, formatDuration } from '../services/audiobook/audioNormalize';
 import {
@@ -58,6 +59,7 @@ import type {
   AudiobookVoice,
   BilingualTtsStrategy,
   PartAudioRecord,
+  PiperVoices,
   SelectionSource,
   TextRangeSelection,
 } from '../services/audiobook/types';
@@ -119,6 +121,11 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   );
 
   const [mode, setMode] = useState<AudiobookMode>('bilingual');
+  const [localSpeech, setLocalSpeech] = useState(false);
+  const [localVoices, setLocalVoices] = useState<PiperVoices>(DEFAULT_PIPER_VOICES);
+  const [installed, setInstalled] = useState<string[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState(false);
   const [voice, setVoice] = useState<AudiobookVoice>(DEFAULT_AUDIOBOOK_VOICE);
   const [ttsStrategy, setTtsStrategy] = useState<BilingualTtsStrategy>('batched');
   // Keep language in local state so restoring an unfinished job always preserves its
@@ -175,13 +182,31 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   const activeUrlRef = useRef<string | null>(null);
   const deletedFlagRef = useRef(false);
 
+  const available = installed ?? Object.values(DEFAULT_PIPER_VOICES);
+  const translationVoices = available.filter(v => v.startsWith(language + '_'));
+  const translatedVoice = localVoices.translation.startsWith(language + '_')
+    ? localVoices.translation : translationVoices[0] ?? '';
+
+  const checkVoices = async () => {
+    setChecking(true);
+    setCheckError(false);
+    try {
+      setInstalled(await listPiperVoices());
+    } catch {
+      setCheckError(true);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const config: AudiobookConfig = useMemo(() => ({
     mode,
     targetLanguage: language,
     voice,
-    ttsStrategy,
+    piper: localSpeech ? { original: localVoices.original, translation: translatedVoice } : undefined,
+    ttsStrategy: localSpeech ? 'per-segment' : ttsStrategy,
     pauseMs: AUDIOBOOK_DEFAULT_PAUSE_MS,
-  }), [mode, language, voice, ttsStrategy]);
+  }), [mode, language, voice, localSpeech, localVoices.original, translatedVoice, ttsStrategy]);
 
   const activeJobId = useMemo(
     () => getJobIdForPlan(book.id, contentHash, range, config),
@@ -194,7 +219,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     [book.content, range, pageIndex, mode, rangeError],
   );
   const preview = useMemo(() => getRangePreview(book.content, range), [book.content, range]);
-  const estimate = useMemo(() => estimateQuota(parts, mode, ttsStrategy), [parts, mode, ttsStrategy]);
+  const estimate = useMemo(() => estimateQuota(parts, mode, config.ttsStrategy), [parts, mode, config.ttsStrategy]);
   const emptyPagesCount = useMemo(
     () => (!rangeError ? countEmptyPagesInRange(book.content, pageIndex, range.startPage, range.endPage) : 0),
     [book.content, pageIndex, range, rangeError],
@@ -256,7 +281,9 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     setRunnerEpoch(e => e + 1);
     setMode(job.mode);
     setVoice(job.voice);
-    setTtsStrategy(job.ttsStrategy);
+    setLocalSpeech(Boolean(job.piper));
+    if (job.piper) setLocalVoices(job.piper);
+    if (!job.piper) setTtsStrategy(job.ttsStrategy);
     setLanguage(job.targetLanguage);
     applyRange(job.range);
     setJobState(normalizeRestoredJobState(job));
@@ -283,6 +310,15 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
         const normalizedJobs = jobs.map(normalizeRestoredJobState);
         setSavedJobs(normalizedJobs);
         setHasAnyCachedData(hasData);
+        // Continue a local book with the same voices and privacy choice, including
+        // a new excerpt opened directly from the reader.
+        const latest = normalizedJobs[0];
+        if (latest?.piper) {
+          setLocalSpeech(true);
+          setLocalVoices(latest.piper);
+          setMode(latest.mode);
+          setLanguage(latest.targetLanguage);
+        }
 
         if (progress) {
           setLastCompletedEnd({
@@ -302,7 +338,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           // Prefer restoring the most recent unfinished job so Resume works immediately after reload,
           // including its exact saved language even if the library's global language changed.
           const unfinished = normalizedJobs.find(j => j.status !== 'completed');
-          const finishedBook = normalizedJobs.find(j => j.range.source === 'from-here' &&
+          const finishedBook = normalizedJobs.find(j => (j.piper || j.range.source === 'from-here') &&
             j.range.endOffset === progress?.lastCompletedEndOffset &&
             (j.range.endPage === pageIndex.pageCount || j.range.endOffset === book.content.length));
           const restored = unfinished ?? finishedBook;
@@ -690,9 +726,11 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     }, delayMs);
   };
 
-  const controlsLocked = isRunning || !hasLoadedProgress || isSyncingCache || isDeleting;
-  const generationBlocked = !envFlags.apiKeyPresent || !envFlags.freeTierConfirmed;
-  const canStartNewCalls = !generationBlocked && !controlsLocked && !storageError && !rangeError && !preview.isEmpty && parts.length > 0;
+  const controlsLocked = checking || isRunning || !hasLoadedProgress || isSyncingCache || isDeleting;
+  const cloudRequired = needsGemini(config);
+  const generationBlocked = cloudRequired && (!envFlags.apiKeyPresent || !envFlags.freeTierConfirmed);
+  const missingVoice = localSpeech && activeVoices(config).some(v => !v || (installed && !installed.includes(v)));
+  const canStartNewCalls = !missingVoice && !generationBlocked && !controlsLocked && !storageError && !rangeError && !preview.isEmpty && parts.length > 0;
   const hasReadyParts = readyPartNumbers.length > 0;
   const hasResumableWork = hasReadyParts || partialSegmentsCount > 0 || jobState?.status === 'rate_limited' || jobState?.status === 'paused' || jobState?.status === 'error';
   const allReady = parts.length > 0 && readyPartNumbers.length === parts.length;
@@ -949,6 +987,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                 ? 'This build has no GEMINI_API_KEY configured. You can still select excerpts and play or download already saved parts.'
                 : 'Verify that the project owning GEMINI_API_KEY is on Gemini Free Tier with no paid billing enabled, then rebuild with READLATE_FREE_TIER_CONFIRMED=true. You can still select excerpts and play or download saved parts.'}
               {' '}
+              For local speech without Gemini, select Piper and Original only.{' '}
               <a href={AI_STUDIO_KEYS_URL} target="_blank" rel="noreferrer" className="underline">AI Studio keys</a>
               {' · '}
               <a href={AI_STUDIO_RATE_LIMITS_URL} target="_blank" rel="noreferrer" className="underline">Rate limits</a>
@@ -988,7 +1027,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                       active ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40 hover:bg-indigo-500/10'
                     }`}
                   >
-                    {label} · {j.mode} · {j.targetLanguage.toUpperCase()} · {j.voice} · {j.completedParts}/{j.totalParts}
+                    {label} · {j.mode} · {j.targetLanguage.toUpperCase()} · {j.piper ? 'Piper ' + activeVoices(j).join(' / ') : j.voice} · {j.completedParts}/{j.totalParts}
                   </button>
                 );
               })}
@@ -996,17 +1035,19 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           </div>
         )}
 
-        {/* Privacy notice before first call */}
-        <div className={`mb-4 rounded-xl border p-3 text-xs leading-relaxed ${subBg} ${textSub}`}>
-          Selected text is sent to Gemini when you click Prepare. On the Free Tier, Google may use submitted data to improve products.
-          Preparing requires internet and an open tab; downloaded MP3 files play offline on your phone.
-          Reading position in the book is never changed by listening.
-        </div>
-
         {/* Mode & Settings */}
         <section className={`rounded-xl border p-4 mb-4 ${subBg}`}>
           <h3 className="text-sm font-semibold mb-3">2. Mode, language &amp; voice</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            <label className="flex flex-col gap-1 min-w-0">
+              <span className={`text-xs ${textSub}`}>Speech engine</span>
+              <select aria-label="Speech engine" className={inputCls} disabled={controlsLocked}
+                value={localSpeech ? 'piper' : 'gemini'}
+                onChange={event => setLocalSpeech(event.target.value === 'piper')}>
+                <option value="gemini">Gemini</option>
+                <option value="piper">Piper · local speech</option>
+              </select>
+            </label>
             <label className="flex flex-col gap-1 min-w-0">
               <span className={`text-xs ${textSub}`}>Playback mode</span>
               <select
@@ -1037,22 +1078,52 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
               </select>
             </label>
 
-            <label className="flex flex-col gap-1 min-w-0">
-              <span className={`text-xs ${textSub}`}>Voice (changing keeps cached translation)</span>
-              <select
-                aria-label="Voice"
-                value={voice}
-                onChange={e => setVoice(e.target.value as AudiobookVoice)}
-                disabled={controlsLocked}
-                className={inputCls}
-              >
-                {AUDIOBOOK_VOICES.map(v => (
-                  <option key={v} value={v}>{v}</option>
-                ))}
-              </select>
-            </label>
+            {localSpeech ? (
+              <>
+                {(['original', 'translation'] as const).map(kind => {
+                  if (mode !== 'bilingual' && mode !== kind) return null;
+                  const value = kind === 'original' ? localVoices.original : translatedVoice;
+                  const options = kind === 'original' ? available : translationVoices;
+                  return (
+                    <label className="flex flex-col gap-1 min-w-0" key={kind}>
+                      <span className={`text-xs ${textSub}`}>{kind === 'original' ? 'Original voice' : 'Translation voice'}</span>
+                      <select value={value} disabled={controlsLocked} className={inputCls}
+                        onChange={event => setLocalVoices({ ...localVoices, [kind]: event.target.value })}>
+                        {!options.includes(value) && <option value={value}>{value || 'No matching voice'}</option>}
+                        {options.map(v => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                    </label>
+                  );
+                })}
+                <div className="sm:col-span-2 text-xs space-y-2">
+                  <p>Run <code>npm run piper</code> in Readlate on this computer. Allow local network access if prompted.</p>
+                  <button type="button" className="control" disabled={controlsLocked} onClick={checkVoices}>
+                    {checking ? 'Checking…' : 'Check installed voices'}
+                  </button>
+                  {checkError ? <p role="alert">Cannot reach Piper at 127.0.0.1:8765.</p>
+                    : installed && <p role="status">{installed.length} local voices available.</p>}
+                  {missingVoice && <p role="alert">Install a matching Piper voice and check again.</p>}
+                  {mode === 'bilingual' && <p>Original and translation alternate with one second of silence.</p>}
+                </div>
+              </>
+            ) : (
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className={`text-xs ${textSub}`}>Voice (changing keeps cached translation)</span>
+                <select
+                  aria-label="Voice"
+                  value={voice}
+                  onChange={e => setVoice(e.target.value as AudiobookVoice)}
+                  disabled={controlsLocked}
+                  className={inputCls}
+                >
+                  {AUDIOBOOK_VOICES.map(v => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </select>
+              </label>
+            )}
 
-            {mode === 'bilingual' && (
+            {!localSpeech && mode === 'bilingual' && (
               <label className="flex flex-col gap-1 min-w-0">
                 <span className={`text-xs ${textSub}`}>Bilingual pacing</span>
                 <select
@@ -1069,7 +1140,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
             )}
           </div>
 
-          <p className={`text-xs mt-2.5 ${textSub}`}>
+          {!localSpeech && <p className={`text-xs mt-2.5 ${textSub}`}>
             Models: {AUDIOBOOK_TRANSLATION_MODEL} &amp; {AUDIOBOOK_TTS_MODEL}. Target language: <strong className="text-inherit">{selectedLanguageLabel}</strong>
             {language !== targetLanguage && (
               <span className="ml-1 text-amber-500">
@@ -1084,7 +1155,16 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
               : mode === 'translation'
                 ? 'One translation request and one TTS request per part.'
                 : 'Reads the original text directly with zero translation requests.'}
-          </p>
+          </p>}
+          <div className={`text-xs mt-3 leading-relaxed ${textSub}`}>
+            {localSpeech
+              ? cloudRequired
+                ? 'Hybrid mode sends text to Gemini for translation only. Piper generates speech on this computer.'
+                : 'Piper generates the audiobook on this computer. No text is sent to Gemini.'
+              : 'Selected text is sent to Gemini when you click Prepare.'}
+            {cloudRequired && ' On the Free Tier, Google may use submitted data to improve products.'}
+            {' '}Keep this tab open while preparing. Downloaded MP3 files play offline.
+          </div>
         </section>
 
         {/* Estimate & Queue Actions */}
@@ -1097,7 +1177,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           </div>
 
           <div className={`text-xs mb-3 flex flex-wrap gap-x-4 gap-y-1 ${textSub}`}>
-            <span>Estimated calls (from scratch): <strong className="text-inherit">{estimate.translationCalls}</strong> translation + <strong className="text-inherit">{estimate.ttsCalls}</strong> TTS</span>
+            <span>Estimated calls (from scratch): <strong className="text-inherit">{estimate.translationCalls}</strong> translation + <strong className="text-inherit">{estimate.ttsCalls}</strong> {localSpeech ? 'local Piper' : 'Gemini TTS'}</span>
             <span>Ready now: <strong className="text-inherit">{readyPartNumbers.length} / {parts.length}</strong></span>
             {partialSegmentsCount > 0 && (
               <span>Saved partial segments: <strong className="text-inherit">{partialSegmentsCount}</strong></span>
@@ -1108,7 +1188,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           </div>
 
           <p className={`text-[11px] mb-3 ${textSub}`}>
-            Part sizes (~250–400 words) are for convenience and resume safety, not a Google quota guarantee. Free Tier daily limits may stop a 20-page range before completion.
+            Parts contain about 250–400 words each. {cloudRequired && 'Gemini daily limits may stop preparation before completion.'}
           </p>
 
           {/* Status / Error banner */}

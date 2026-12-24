@@ -42,11 +42,13 @@ describe('theme preference', () => {
     const paper = screen.getByRole('button', { name: 'Paper' });
     fireEvent.click(paper);
     expect(isDark()).toBe(false);
+    expect(screen.getByRole('link', { name: 'Slow Reader' }).getAttribute('href')).toBe('https://slowreader.app/');
     expect(localStorage.getItem('lingoreader_theme')).toBe('paper');
     changeSystem(false);
     changeSystem(true);
     expect(document.documentElement.classList.contains('paper')).toBe(true);
     fireEvent.click(paper);
+    expect(screen.queryByRole('link', { name: 'Slow Reader' })).toBeNull();
     expect(localStorage.getItem('lingoreader_theme')).toBe('light');
   });
 

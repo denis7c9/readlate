@@ -3,8 +3,8 @@
 Local-first e-book reader for language learners. Import a PDF, read it in a
 paged layout, click a word or drag across a phrase to get an instant
 English→Russian translation and hear it read aloud by Gemini TTS (falls back to
-the browser's own voice offline). Everything runs in the browser; books and
-reading progress stay in `localStorage`.
+the browser's own voice offline). Books and reading progress stay in
+`localStorage`. For audiobooks you can also run Piper on your own computer.
 
 **Live:** https://denis1011101.github.io/readlate/
 
@@ -19,11 +19,18 @@ reading progress stay in `localStorage`.
   - Click a word in the reader and choose **Listen from here** to preview up to 20 PDF pages, beginning with the sentence on that page. Check **Start at the selected word** to skip a heading or other text merged into the sentence. Books without page boundaries use up to 20,000 characters. The tooltip's **Listen** still speaks only the selection.
   - In **By pages**, **Skip contents** can suggest a new starting page when the first 20 pages include an English or Russian contents heading and at least two dotted page references. The suggestion is local and optional. Check the preview before preparing audio. Use PDF page numbers here, since the reader's screen pages depend on font size and screen width.
   - Default mode: **Original → Translation** sentence-by-sentence (`EN1 → ~1s silence → RU1 → ~1s silence → EN2 → …`), plus **Translation only** and **Original only** (zero translation calls)
-  - Uses `gemini-3.5-flash-lite` for batched ID-validated JSON translation and `gemini-3.8-flash-lite-tts` for speech
+  - Uses `gemini-3.5-flash-lite` for batched ID-validated JSON translation and either `gemini-3.8-flash-lite-tts` or [local Piper](#local-audiobook-speech) for speech
   - Prepares one part (~250–400 words) first, then a single-concurrency queue with cross-tab lock, **Pause**, **Resume** after `429` / network / quota interruptions, and per-part IndexedDB caching (translations saved before TTS; voice changes reuse cached translation)
   - Handles both WAV and raw 16-bit PCM responses and encodes MP3 in the browser via a lazy-loaded Web Worker (`@breezystack/lamejs`, streamed into one encoder for merged exports)
   - Reading progress (`lingoreader_progress`), audio preparation progress, and listening playback position stay completely independent; deleting a book clears its IndexedDB audio cache, and **Delete audio** clears only the audio
 - Light/dark theme following the system, with a manual override and a warm **Paper** theme shared by the library, reader and audiobook panel
+
+## Design inspiration
+
+The warm paper background and tactile controls in **Paper** were inspired by
+[Slow Reader](https://slowreader.app/), an open-source reader for RSS and social
+feeds. If you like this style, take a look at their
+[visual design principles](https://github.com/hplush/slowreader#visual-language).
 
 ## Run locally
 
@@ -34,6 +41,37 @@ npm install
 echo "GEMINI_API_KEY=your-key" > .env.local
 npm run dev
 ```
+
+## Local audiobook speech
+
+Run `npm run piper` from the repository on the same computer as the browser.
+The launcher uses a POSIX shell and Python with venv and pip (tested on Linux
+with Python 3.12). The first run downloads [Piper](https://github.com/OHF-Voice/piper1-gpl)
+and two [voices](https://huggingface.co/rhasspy/piper-voices) into the ignored
+`.piper.local/` directory. They are separate downloads with their own licenses.
+Keep the terminal open while preparing audio. Stop the service with Ctrl+C.
+
+1. Open [Readlate](https://denis1011101.github.io/readlate/) or the local app at
+   `http://localhost:3000` or `http://127.0.0.1:3000`. Keep using the same origin
+   to access your existing books and audio.
+2. Choose **Listen → Speech engine → Piper**, then **Check installed voices**.
+   Allow local network access in the browser if prompted. The service listens
+   only on `127.0.0.1:8765` and accepts the three origins above. Some browsers
+   may block a hosted page from contacting loopback.
+3. Choose **Original only** for local audiobook speech without a Gemini key.
+   For **Original → Translation** or **Translation only**, Gemini still receives
+   the original text for translation and requires the Free Tier configuration
+   below. The bilingual mode alternates the selected voices with one second of
+   inserted silence. The default voices are English Lessac and Russian Irina.
+4. Choose **Prepare first part**. If Piper stops, restart it and click **Resume**.
+   Readlate never falls back to cloud speech for a Piper job. Saved MP3 files
+   remain playable without Piper. The separate word tooltip still uses its
+   original Gemini/browser speech path.
+
+To install more voices, stop the service and run, for example,
+`npm run piper -- en_US-amy-medium ru_RU-dmitri-medium`. Check installed voices
+again to refresh the lists. Choose an original voice that matches your book.
+Translation voices are filtered by the selected target language.
 
 ## Development checks
 
@@ -81,7 +119,7 @@ key instead of embedding the repository owner's key.
 
 ### Audiobook Free Tier confirmation (`READLATE_FREE_TIER_CONFIRMED`)
 
-Chunked audiobook generation is gated behind an explicit build-time flag
+Gemini audiobook calls are gated behind an explicit build-time flag
 `READLATE_FREE_TIER_CONFIRMED=true` (unset/false by default). Before enabling it:
 
 1. Open [AI Studio API Keys](https://aistudio.google.com/apikey) and confirm the
@@ -94,7 +132,7 @@ Chunked audiobook generation is gated behind an explicit build-time flag
 
 When the flag is unset or the key is missing, users can still select ranges,
 preview text/estimates, and play or download previously cached parts, while new
-audiobook API requests are blocked. On the Free Tier, Google may use submitted
+Gemini requests for audiobooks are blocked. On the Free Tier, Google may use submitted
 text to improve products; the panel displays this notice before first launch.
 
 ### Known checks requiring live API / physical device

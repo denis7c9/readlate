@@ -1,5 +1,5 @@
 import type { LanguageCode } from '../languages';
-import type { AudiobookMode, AudiobookVoice, BilingualTtsStrategy } from './types';
+import type { AudiobookMode, BilingualTtsStrategy } from './types';
 
 export interface TranslationKeyParams {
   bookId: string;
@@ -20,7 +20,7 @@ export interface AudioKeyParams {
   targetLanguage: LanguageCode;
   translationModel?: string;
   ttsModel: string;
-  voice: AudiobookVoice;
+  voice: string;
   ttsStrategy: BilingualTtsStrategy;
   pauseMs: number;
   pipelineVersion: number;

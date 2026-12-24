@@ -525,3 +525,86 @@ describe('AudiobookQueueRunner', () => {
     expect(res.lastError?.kind).toBe('storage_unavailable');
   });
 });
+
+describe('Piper audiobook speech', () => {
+  const piper = { original: 'en_US-lessac-medium', translation: 'ru_RU-irina-medium' };
+
+  function setup(allowCloud = true) {
+    const store = new MemoryAudiobookStore();
+    const provider = {
+      translateSentences: vi.fn<AudiobookProvider['translateSentences']>(async ({ sentences }) =>
+        sentences.map(s => ({ id: s.id, translation: 'Перевод ' + s.id }))),
+      synthesizeSpeech: vi.fn(async () => makeWav()),
+    };
+    const calls: { text: string; voice: string }[] = [];
+    const local = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.redirect).toBe('error');
+      if (url === 'http://127.0.0.1:8765/voices') return Response.json([...Object.values(piper), 'en_US-amy-medium']);
+      expect(url).toBe('http://127.0.0.1:8765/synthesize');
+      calls.push(JSON.parse(String(init.body)));
+      return new Response(makeWav(50, 22050).bytes);
+    });
+    vi.stubGlobal('fetch', local);
+    const runner = new AudiobookQueueRunner({
+      provider, store, encodePart: fakeEncode,
+      getEnvFlags: () => ({ apiKeyPresent: allowCloud, freeTierConfirmed: allowCloud }),
+    });
+    const sample = buildSampleBook(1);
+    const run = (options: Partial<AudiobookConfig> = {}) => runner.run({
+      bookId: 'piper-test', ...sample, config: { ...defaultConfig, piper, ...options },
+    });
+    return { run, provider, local, calls, sample };
+  }
+
+  it('handles local originals without a key and keeps both translation modes gated', async () => {
+    const { run, provider, calls, local } = setup(false);
+    expect((await run()).lastError?.kind).toBe('missing_key');
+    expect((await run({ mode: 'translation' })).lastError?.kind).toBe('missing_key');
+    expect(local).not.toHaveBeenCalled();
+    expect((await run({ mode: 'original' })).status).toBe('completed');
+    expect(calls.map(c => c.voice)).toEqual([piper.original]);
+    expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+    expect(provider.translateSentences).not.toHaveBeenCalled();
+  });
+
+  it('keeps Piper voices separate from Gemini audio, reuses translations and resumes cached audio offline', async () => {
+    const { run, provider, calls, local, sample } = setup();
+    const hybrid = await run();
+    expect(hybrid.status).toBe('completed');
+    expect(hybrid.piper).toEqual(piper);
+    expect(calls).toEqual(sample.parts[0].sentences.flatMap(s => [
+      { text: s.text, voice: piper.original },
+      { text: 'Перевод ' + s.id, voice: piper.translation },
+    ]));
+    expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+    local.mockClear();
+    expect((await run()).status).toBe('completed');
+    expect(local).not.toHaveBeenCalled();
+    expect((await run({ piper: { ...piper, original: 'en_US-amy-medium' } })).id).not.toBe(hybrid.id);
+    expect(calls.some(c => c.voice === 'en_US-amy-medium')).toBe(true);
+    expect((await run({ piper: undefined })).id).not.toBe(hybrid.id);
+    expect(provider.synthesizeSpeech).toHaveBeenCalledOnce();
+    expect(provider.translateSentences).toHaveBeenCalledOnce();
+  });
+
+  it('checks availability and language before translation without switching to cloud speech', async () => {
+    const { run, provider, local } = setup();
+    local.mockRejectedValueOnce(new Error('offline'));
+    expect((await run()).lastError?.message).toContain('Piper unavailable');
+    expect((await run({ targetLanguage: 'de' })).lastError?.kind).toBe('model_error');
+    expect(provider.translateSentences).not.toHaveBeenCalled();
+    expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it('resumes interrupted speech at the first missing segment', async () => {
+    const { run, provider, local, calls, sample } = setup();
+    const normal = local.getMockImplementation()!;
+    local.mockImplementationOnce(normal).mockImplementationOnce(normal).mockRejectedValueOnce(new Error('lost server'));
+    expect((await run()).lastError?.kind).toBe('network');
+    expect(calls).toHaveLength(1);
+    expect((await run()).status).toBe('completed');
+    expect(calls).toHaveLength(sample.parts[0].sentences.length * 2);
+    expect(provider.translateSentences).toHaveBeenCalledOnce();
+    expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+  });
+});

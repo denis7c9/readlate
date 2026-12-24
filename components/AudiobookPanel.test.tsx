@@ -347,3 +347,52 @@ it('previews the sentence or the exact word and prepares only the chosen excerpt
   expect(screen.getByText('“ferry arrived. We boarded.”')).toBeTruthy();
   expect(provider.synthesizeSpeech).toHaveBeenCalledTimes(1);
 });
+
+it('offers local-only audiobook generation with no cloud key and no automatic network requests', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const book = { id: 'local', title: 'Book', content: 'One day.', progress: 0, createdAt: 0 };
+  render(<AudiobookPanel book={book} targetLanguage="ru" isDarkMode={false} onClose={vi.fn()}
+    storeOverride={new MemoryAudiobookStore()} envFlagsOverride={{ apiKeyPresent: false, freeTierConfirmed: false }} />);
+  const engine = screen.getByLabelText('Speech engine');
+  await waitFor(() => expect(engine).toHaveProperty('disabled', false));
+  fireEvent.change(engine, { target: { value: 'piper' } });
+  const button = screen.getByRole('button', { name: 'Prepare first part' });
+  expect(button).toHaveProperty('disabled', true);
+  expect(screen.getByText(/Hybrid mode sends text/)).toBeTruthy();
+  const mode = screen.getByLabelText('Audiobook mode');
+  await waitFor(() => expect(mode).toHaveProperty('disabled', false));
+  fireEvent.change(mode, { target: { value: 'original' } });
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  expect(screen.getByText(/No text is sent to Gemini/)).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('restores a finished Piper book without another local or cloud request', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(['en_US-lessac-medium']))
+    .mockResolvedValueOnce(new Response(makeWav().bytes));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:local'), revokeObjectURL: vi.fn() }));
+  const book = { id: 'local-finished', title: 'Book', content: 'One day.\n\n', progress: 0, createdAt: 0 };
+  const props = { book, targetLanguage: 'ru' as const, isDarkMode: false, onClose: vi.fn(),
+    storeOverride: new MemoryAudiobookStore(), encodePartOverride: fakeEncode,
+    envFlagsOverride: { apiKeyPresent: false, freeTierConfirmed: false } };
+  const view = render(<AudiobookPanel {...props} />);
+  const engine = screen.getByLabelText('Speech engine');
+  await waitFor(() => expect(engine).toHaveProperty('disabled', false));
+  fireEvent.change(engine, { target: { value: 'piper' } });
+  const mode = screen.getByLabelText('Audiobook mode');
+  await waitFor(() => expect(mode).toHaveProperty('disabled', false));
+  fireEvent.change(mode, { target: { value: 'original' } });
+  const button = screen.getByRole('button', { name: 'Prepare first part' });
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  fireEvent.click(button);
+  await screen.findByRole('button', { name: 'Download part' });
+  view.unmount();
+  render(<AudiobookPanel {...props} />);
+  await screen.findByRole('button', { name: 'Download part' });
+  expect(screen.getByLabelText('Speech engine')).toHaveProperty('value', 'piper');
+  expect(screen.getByLabelText('Audiobook mode')).toHaveProperty('value', 'original');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

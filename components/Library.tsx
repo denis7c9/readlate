@@ -139,6 +139,14 @@ const Library: React.FC<LibraryProps> = ({
             ))}
           </ul>
         )}
+        {isPaper && (
+          <footer className="mt-8 text-center text-xs text-[var(--muted)]">
+            Paper theme inspired by{' '}
+            <a href="https://slowreader.app/" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+              Slow Reader
+            </a>
+          </footer>
+        )}
       </div>
     </main>
   );

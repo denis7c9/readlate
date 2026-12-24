@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "piper": "sh scripts/piper.sh",
     "build": "vite build",
     "preview": "vite preview",
     "lint": "oxlint --deny-warnings .",

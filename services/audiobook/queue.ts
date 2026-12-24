@@ -1,3 +1,4 @@
+import { activeVoices, checkPiper, needsGemini, speakWithPiper } from './piper';
 import { languageName } from '../languages';
 import {
   AUDIOBOOK_DEFAULT_PAUSE_MS,
@@ -109,6 +110,13 @@ export const getTranslationKey = (
     pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
   });
 
+// Gemini cache identifiers stay byte-for-byte compatible with existing jobs.
+const speechSettings = (config: AudiobookConfig) => ({
+  ttsModel: config.piper ? 'piper-1.9.2' : AUDIOBOOK_TTS_MODEL,
+  voice: activeVoices(config).join('+'),
+  ttsStrategy: config.piper ? 'per-segment' as const : config.ttsStrategy,
+});
+
 export const getAudioKey = (
   bookId: string,
   contentHash: string,
@@ -123,9 +131,7 @@ export const getAudioKey = (
     mode: config.mode,
     targetLanguage: config.targetLanguage,
     translationModel: AUDIOBOOK_TRANSLATION_MODEL,
-    ttsModel: AUDIOBOOK_TTS_MODEL,
-    voice: config.voice,
-    ttsStrategy: config.ttsStrategy,
+    ...speechSettings(config),
     pauseMs: config.pauseMs,
     pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
   });
@@ -144,9 +150,7 @@ export const getJobIdForPlan = (
     mode: config.mode,
     targetLanguage: config.targetLanguage,
     translationModel: AUDIOBOOK_TRANSLATION_MODEL,
-    ttsModel: AUDIOBOOK_TTS_MODEL,
-    voice: config.voice,
-    ttsStrategy: config.ttsStrategy,
+    ...speechSettings(config),
     pauseMs: config.pauseMs,
     pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
   });
@@ -354,9 +358,9 @@ export class AudiobookQueueRunner {
         mode: config.mode,
         targetLanguage: config.targetLanguage,
         translationModel: AUDIOBOOK_TRANSLATION_MODEL,
-        ttsModel: AUDIOBOOK_TTS_MODEL,
+        ...speechSettings(config),
         voice: config.voice,
-        ttsStrategy: config.ttsStrategy,
+        piper: config.piper,
         pauseMs: config.pauseMs,
         pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
         contentHash,
@@ -383,9 +387,9 @@ export class AudiobookQueueRunner {
       mode: config.mode,
       targetLanguage: config.targetLanguage,
       translationModel: AUDIOBOOK_TRANSLATION_MODEL,
-      ttsModel: AUDIOBOOK_TTS_MODEL,
+      ...speechSettings(config),
       voice: config.voice,
-      ttsStrategy: config.ttsStrategy,
+      piper: config.piper,
       pauseMs: config.pauseMs,
       pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
       contentHash,
@@ -408,7 +412,7 @@ export class AudiobookQueueRunner {
 
       // Gate: enforce Free Tier confirmation and API key presence before lock or storage write.
       const flags = this.getEnvFlags();
-      if (!flags.apiKeyPresent) {
+      if (needsGemini(config) && !flags.apiKeyPresent) {
         state.status = 'error';
         state.lastError = {
           kind: 'missing_key',
@@ -417,7 +421,7 @@ export class AudiobookQueueRunner {
         this.notifyOnly(state, runId);
         return state;
       }
-      if (!flags.freeTierConfirmed) {
+      if (needsGemini(config) && !flags.freeTierConfirmed) {
         state.status = 'error';
         state.lastError = {
           kind: 'free_tier_unconfirmed',
@@ -469,6 +473,27 @@ export class AudiobookQueueRunner {
       state.status = 'running';
       state.lastError = undefined;
       await this.emit(state, runId);
+
+      // Check local voices before spending translation quota. Never retry on Gemini TTS.
+      if (config.piper) {
+        this.ensureCanIssueRequest(lock);
+        this.abortController = new AbortController();
+        await checkPiper(config, this.abortController.signal);
+        this.abortController = null;
+      }
+
+      const activeLock = lock;
+      const speak = async (text: string, kind: 'original' | 'translation') => {
+        this.ensureCanIssueRequest(activeLock);
+        this.abortController = new AbortController();
+        const signal = this.abortController.signal;
+        const result = config.piper
+          ? await speakWithPiper(text, config.piper[kind], signal)
+          : await this.provider.synthesizeSpeech({ text, voice: config.voice, model: AUDIOBOOK_TTS_MODEL, signal });
+        this.abortController = null;
+        state.ttsCallsMade += 1;
+        return result;
+      };
 
       let newlyPreparedCount = 0;
 
@@ -549,7 +574,7 @@ export class AudiobookQueueRunner {
         let finalPcm: Int16Array;
         let finalSampleRate = AUDIOBOOK_TARGET_SAMPLE_RATE;
 
-        if (config.mode === 'bilingual' && config.ttsStrategy === 'per-segment') {
+        if (config.mode === 'bilingual' && state.ttsStrategy === 'per-segment') {
           const existingPartial = await this.store.getAudio(audioKey);
           const segments: PartAudioSegment[] = existingPartial?.segments ? [...existingPartial.segments] : [];
           const hasSegment = (sentenceId: number, kind: 'original' | 'translation') =>
@@ -563,16 +588,7 @@ export class AudiobookQueueRunner {
             ];
             for (const step of steps) {
               if (hasSegment(sentence.id, step.kind)) continue;
-              this.ensureCanIssueRequest(lock);
-              this.abortController = new AbortController();
-              const audioRes = await this.provider.synthesizeSpeech({
-                text: step.text,
-                voice: config.voice,
-                model: AUDIOBOOK_TTS_MODEL,
-                signal: this.abortController.signal,
-              });
-              this.abortController = null;
-              state.ttsCallsMade += 1;
+              const audioRes = await speak(step.text, step.kind);
 
               let normalized;
               try {
@@ -608,9 +624,7 @@ export class AudiobookQueueRunner {
                 endOffset: part.endOffset,
                 mode: config.mode,
                 targetLanguage: config.targetLanguage,
-                ttsModel: AUDIOBOOK_TTS_MODEL,
-                voice: config.voice,
-                ttsStrategy: config.ttsStrategy,
+                ...speechSettings(config),
                 pauseMs: config.pauseMs,
                 pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
                 sampleRate: normalized.sampleRate,
@@ -634,16 +648,7 @@ export class AudiobookQueueRunner {
               ? buildTranslationOnlyText(part.sentences, translations)
               : buildBilingualTtsScript(part.sentences, translations);
 
-          this.ensureCanIssueRequest(lock);
-          this.abortController = new AbortController();
-          const audioRes = await this.provider.synthesizeSpeech({
-            text: ttsText,
-            voice: config.voice,
-            model: AUDIOBOOK_TTS_MODEL,
-            signal: this.abortController.signal,
-          });
-          this.abortController = null;
-          state.ttsCallsMade += 1;
+          const audioRes = await speak(ttsText, config.mode === 'translation' ? 'translation' : 'original');
 
           let normalized;
           try {
@@ -681,9 +686,7 @@ export class AudiobookQueueRunner {
           endOffset: part.endOffset,
           mode: config.mode,
           targetLanguage: config.targetLanguage,
-          ttsModel: AUDIOBOOK_TTS_MODEL,
-          voice: config.voice,
-          ttsStrategy: config.ttsStrategy,
+          ...speechSettings(config),
           pauseMs: config.pauseMs,
           pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
           sampleRate: finalSampleRate,
