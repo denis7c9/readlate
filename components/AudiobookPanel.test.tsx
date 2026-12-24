@@ -289,7 +289,9 @@ describe('Library and AudiobookPanel UI', () => {
     await waitFor(() => expect(screen.getByText(/Cached audio deleted/i)).toBeTruthy());
 
     holdTts = true;
-    fireEvent.click(screen.getByRole('button', { name: 'Prepare first part' }));
+    const prepareAgain = screen.getByRole('button', { name: 'Prepare first part' });
+    await waitFor(() => expect(prepareAgain).toHaveProperty('disabled', false));
+    fireEvent.click(prepareAgain);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy());
     expect((screen.getByLabelText('End page') as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
@@ -395,4 +397,30 @@ it('restores a finished Piper book without another local or cloud request', asyn
   expect(screen.getByLabelText('Speech engine')).toHaveProperty('value', 'piper');
   expect(screen.getByLabelText('Audiobook mode')).toHaveProperty('value', 'original');
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('unlocks both translation modes with Ollama and Piper, and rechecks the Gemini gate when switching back', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const book = { id: 'translated', title: 'Book', content: 'The boat arrived.', progress: 0, createdAt: 0 };
+  render(<AudiobookPanel book={book} targetLanguage="ru" isDarkMode={false} onClose={vi.fn()}
+    storeOverride={new MemoryAudiobookStore()} envFlagsOverride={{ apiKeyPresent: false, freeTierConfirmed: false }} />);
+  const select = async (label: string, value: string) => {
+    const field = screen.getByLabelText(label);
+    await waitFor(() => expect(field).toHaveProperty('disabled', false));
+    fireEvent.change(field, { target: { value } });
+  };
+  const button = screen.getByRole('button', { name: 'Prepare first part' });
+  await select('Speech engine', 'piper');
+  expect(button).toHaveProperty('disabled', true);
+  await select('Translation engine', 'gpt-oss:20b');
+  await select('Translation style', 'literary');
+  expect(screen.getByText(/Ollama translates/)).toBeTruthy();
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  await select('Audiobook mode', 'translation');
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  await select('Translation engine', 'gemini');
+  expect(screen.queryByLabelText('Translation style')).toBeNull();
+  expect(button).toHaveProperty('disabled', true);
+  expect(fetch).not.toHaveBeenCalled();
 });

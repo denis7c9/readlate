@@ -132,7 +132,14 @@ export interface AudiobookJobError {
   retryAfterSeconds?: number;
 }
 
+export interface LocalTranslation {
+  model: 'qwen3:8b' | 'qwen3:14b' | 'gpt-oss:20b';
+  style: 'natural' | 'literal' | 'literary';
+}
+
 export interface AudiobookJobState {
+  localTranslation?: LocalTranslation;
+  translationProgress?: { done: number; total: number };
   piper?: PiperVoices;
   id: string;
   bookId: string;
@@ -176,6 +183,7 @@ export interface PiperVoices {
 }
 
 export interface AudiobookConfig {
+  localTranslation?: LocalTranslation;
   piper?: PiperVoices;
   mode: AudiobookMode;
   targetLanguage: LanguageCode;

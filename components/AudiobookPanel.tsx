@@ -27,7 +27,7 @@ import {
   validatePageRangeInput,
   validateSliceRangeInput,
 } from '../services/audiobook/textRanges';
-import { activeVoices, DEFAULT_PIPER_VOICES, listPiperVoices, needsGemini } from '../services/audiobook/piper';
+import { activeVoices, DEFAULT_PIPER_VOICES, listPiperVoices, LOCAL_BATCH_SIZE, needsGemini } from '../services/audiobook/piper';
 import { estimateQuota, planAudiobookParts } from '../services/audiobook/chunker';
 import { buildAudiobookFilename, formatDuration } from '../services/audiobook/audioNormalize';
 import {
@@ -60,6 +60,7 @@ import type {
   BilingualTtsStrategy,
   PartAudioRecord,
   PiperVoices,
+  LocalTranslation,
   SelectionSource,
   TextRangeSelection,
 } from '../services/audiobook/types';
@@ -122,6 +123,8 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
 
   const [mode, setMode] = useState<AudiobookMode>('bilingual');
   const [localSpeech, setLocalSpeech] = useState(false);
+  const [translator, setTranslator] = useState<LocalTranslation>();
+  const localTranslation = localSpeech && mode !== 'original' ? translator : undefined;
   const [localVoices, setLocalVoices] = useState<PiperVoices>(DEFAULT_PIPER_VOICES);
   const [installed, setInstalled] = useState<string[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -203,10 +206,11 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     mode,
     targetLanguage: language,
     voice,
+    localTranslation,
     piper: localSpeech ? { original: localVoices.original, translation: translatedVoice } : undefined,
     ttsStrategy: localSpeech ? 'per-segment' : ttsStrategy,
     pauseMs: AUDIOBOOK_DEFAULT_PAUSE_MS,
-  }), [mode, language, voice, localSpeech, localVoices.original, translatedVoice, ttsStrategy]);
+  }), [mode, language, voice, localSpeech, localTranslation, localVoices.original, translatedVoice, ttsStrategy]);
 
   const activeJobId = useMemo(
     () => getJobIdForPlan(book.id, contentHash, range, config),
@@ -220,6 +224,9 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   );
   const preview = useMemo(() => getRangePreview(book.content, range), [book.content, range]);
   const estimate = useMemo(() => estimateQuota(parts, mode, config.ttsStrategy), [parts, mode, config.ttsStrategy]);
+  const translationCalls = localTranslation
+    ? parts.reduce((total, part) => total + Math.ceil(part.sentences.length / LOCAL_BATCH_SIZE), 0)
+    : estimate.translationCalls;
   const emptyPagesCount = useMemo(
     () => (!rangeError ? countEmptyPagesInRange(book.content, pageIndex, range.startPage, range.endPage) : 0),
     [book.content, pageIndex, range, rangeError],
@@ -282,6 +289,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     setMode(job.mode);
     setVoice(job.voice);
     setLocalSpeech(Boolean(job.piper));
+    setTranslator(job.localTranslation);
     if (job.piper) setLocalVoices(job.piper);
     if (!job.piper) setTtsStrategy(job.ttsStrategy);
     setLanguage(job.targetLanguage);
@@ -316,6 +324,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
         if (latest?.piper) {
           setLocalSpeech(true);
           setLocalVoices(latest.piper);
+          setTranslator(latest.localTranslation);
           setMode(latest.mode);
           setLanguage(latest.targetLanguage);
         }
@@ -987,7 +996,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                 ? 'This build has no GEMINI_API_KEY configured. You can still select excerpts and play or download already saved parts.'
                 : 'Verify that the project owning GEMINI_API_KEY is on Gemini Free Tier with no paid billing enabled, then rebuild with READLATE_FREE_TIER_CONFIRMED=true. You can still select excerpts and play or download saved parts.'}
               {' '}
-              For local speech without Gemini, select Piper and Original only.{' '}
+              For local generation without Gemini, select Piper with Ollama or Original only.{' '}
               <a href={AI_STUDIO_KEYS_URL} target="_blank" rel="noreferrer" className="underline">AI Studio keys</a>
               {' · '}
               <a href={AI_STUDIO_RATE_LIMITS_URL} target="_blank" rel="noreferrer" className="underline">Rate limits</a>
@@ -1027,7 +1036,9 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                       active ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-500/40 hover:bg-indigo-500/10'
                     }`}
                   >
-                    {label} · {j.mode} · {j.targetLanguage.toUpperCase()} · {j.piper ? 'Piper ' + activeVoices(j).join(' / ') : j.voice} · {j.completedParts}/{j.totalParts}
+                    {label} · {j.mode} · {j.targetLanguage.toUpperCase()} ·{' '}
+                    {j.localTranslation && `${j.localTranslation.model} (${j.localTranslation.style}) · `}
+                    {j.piper ? 'Piper ' + activeVoices(j).join(' / ') : j.voice} · {j.completedParts}/{j.totalParts}
                   </button>
                 );
               })}
@@ -1080,6 +1091,37 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
 
             {localSpeech ? (
               <>
+                {mode !== 'original' && (
+                  <label className="flex flex-col gap-1 min-w-0">
+                    <span className={`text-xs ${textSub}`}>Translation engine</span>
+                    <select className={inputCls} aria-label="Translation engine" disabled={controlsLocked}
+                      value={translator?.model ?? 'gemini'}
+                      onChange={event => {
+                        const model = event.target.value;
+                        setTranslator(model === 'qwen3:8b' || model === 'qwen3:14b' || model === 'gpt-oss:20b'
+                          ? { model, style: translator?.style ?? 'natural' } : undefined);
+                      }}>
+                      <option value="gemini">Gemini · cloud</option>
+                      <option value="qwen3:8b">Ollama · Qwen3 8B</option>
+                      <option value="qwen3:14b">Ollama · Qwen3 14B</option>
+                      <option value="gpt-oss:20b">Ollama · GPT-OSS 20B</option>
+                    </select>
+                  </label>
+                )}
+                {localTranslation && (
+                  <label className="flex flex-col gap-1 min-w-0">
+                    <span className={`text-xs ${textSub}`}>Translation style</span>
+                    <select className={inputCls} aria-label="Translation style" disabled={controlsLocked}
+                      value={localTranslation.style}
+                      onChange={event => setTranslator({
+                        ...localTranslation, style: event.target.value as LocalTranslation['style'],
+                      })}>
+                      <option value="natural">Natural</option>
+                      <option value="literal">Literal</option>
+                      <option value="literary">Literary</option>
+                    </select>
+                  </label>
+                )}
                 {(['original', 'translation'] as const).map(kind => {
                   if (mode !== 'bilingual' && mode !== kind) return null;
                   const value = kind === 'original' ? localVoices.original : translatedVoice;
@@ -1097,6 +1139,10 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                 })}
                 <div className="sm:col-span-2 text-xs space-y-2">
                   <p>Run <code>npm run piper</code> in Readlate on this computer. Allow local network access if prompted.</p>
+                  {localTranslation && (
+                    <p>Start Ollama locally. If the model is missing, run <code>ollama pull {localTranslation.model}</code>.
+                      {' '}Translations are saved every {LOCAL_BATCH_SIZE} sentences or at the end of the part.</p>
+                  )}
                   <button type="button" className="control" disabled={controlsLocked} onClick={checkVoices}>
                     {checking ? 'Checking…' : 'Check installed voices'}
                   </button>
@@ -1160,7 +1206,9 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
             {localSpeech
               ? cloudRequired
                 ? 'Hybrid mode sends text to Gemini for translation only. Piper generates speech on this computer.'
-                : 'Piper generates the audiobook on this computer. No text is sent to Gemini.'
+                : localTranslation
+                  ? 'Ollama translates and Piper reads on this computer. No text is sent to Gemini.'
+                  : 'Piper generates the audiobook on this computer. No text is sent to Gemini.'
               : 'Selected text is sent to Gemini when you click Prepare.'}
             {cloudRequired && ' On the Free Tier, Google may use submitted data to improve products.'}
             {' '}Keep this tab open while preparing. Downloaded MP3 files play offline.
@@ -1177,7 +1225,7 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           </div>
 
           <div className={`text-xs mb-3 flex flex-wrap gap-x-4 gap-y-1 ${textSub}`}>
-            <span>Estimated calls (from scratch): <strong className="text-inherit">{estimate.translationCalls}</strong> translation + <strong className="text-inherit">{estimate.ttsCalls}</strong> {localSpeech ? 'local Piper' : 'Gemini TTS'}</span>
+            <span>Estimated calls (from scratch): <strong className="text-inherit">{translationCalls}</strong> {localTranslation ? 'local Ollama' : 'translation'} + <strong className="text-inherit">{estimate.ttsCalls}</strong> {localSpeech ? 'local Piper' : 'Gemini TTS'}</span>
             <span>Ready now: <strong className="text-inherit">{readyPartNumbers.length} / {parts.length}</strong></span>
             {partialSegmentsCount > 0 && (
               <span>Saved partial segments: <strong className="text-inherit">{partialSegmentsCount}</strong></span>
@@ -1194,7 +1242,9 @@ const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
           {/* Status / Error banner */}
           {jobState?.status === 'running' && (
             <div role="status" className="mb-3 rounded-lg border border-indigo-500/40 bg-indigo-500/10 p-2.5 text-xs text-indigo-300">
-              Preparing part {jobState.currentPartNumber ?? '…'} of {parts.length} ({jobState.currentPhase ?? 'working'})…
+              Preparing part {jobState.currentPartNumber ?? '…'} of {parts.length} ({jobState.currentPhase ?? 'working'}
+              {jobState.currentPhase === 'translating' && jobState.translationProgress &&
+                ` · ${jobState.translationProgress.done}/${jobState.translationProgress.total} sentences`})…
             </div>
           )}
           {jobState?.lastError && (

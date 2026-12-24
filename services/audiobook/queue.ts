@@ -1,4 +1,4 @@
-import { activeVoices, checkPiper, needsGemini, speakWithPiper } from './piper';
+import { activeVoices, checkPiper, LOCAL_BATCH_SIZE, needsGemini, speakWithPiper, translateLocally } from './piper';
 import { languageName } from '../languages';
 import {
   AUDIOBOOK_DEFAULT_PAUSE_MS,
@@ -94,6 +94,13 @@ export const normalizeRestoredJobState = (job: AudiobookJobState): AudiobookJobS
   return job;
 };
 
+function translationModel(config: AudiobookConfig) {
+  const local = config.localTranslation;
+  return local && config.mode !== 'original'
+    ? `ollama-v1/${local.model}/${local.style}`
+    : AUDIOBOOK_TRANSLATION_MODEL;
+}
+
 export const getTranslationKey = (
   bookId: string,
   contentHash: string,
@@ -106,7 +113,7 @@ export const getTranslationKey = (
     startOffset: part.startOffset,
     endOffset: part.endOffset,
     targetLanguage: config.targetLanguage,
-    translationModel: AUDIOBOOK_TRANSLATION_MODEL,
+    translationModel: translationModel(config),
     pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
   });
 
@@ -130,7 +137,7 @@ export const getAudioKey = (
     endOffset: part.endOffset,
     mode: config.mode,
     targetLanguage: config.targetLanguage,
-    translationModel: AUDIOBOOK_TRANSLATION_MODEL,
+    translationModel: translationModel(config),
     ...speechSettings(config),
     pauseMs: config.pauseMs,
     pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
@@ -149,7 +156,7 @@ export const getJobIdForPlan = (
     endOffset: range.endOffset,
     mode: config.mode,
     targetLanguage: config.targetLanguage,
-    translationModel: AUDIOBOOK_TRANSLATION_MODEL,
+    translationModel: translationModel(config),
     ...speechSettings(config),
     pauseMs: config.pauseMs,
     pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
@@ -357,10 +364,11 @@ export class AudiobookQueueRunner {
         range,
         mode: config.mode,
         targetLanguage: config.targetLanguage,
-        translationModel: AUDIOBOOK_TRANSLATION_MODEL,
+        translationModel: translationModel(config),
         ...speechSettings(config),
         voice: config.voice,
         piper: config.piper,
+        localTranslation: config.localTranslation,
         pauseMs: config.pauseMs,
         pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
         contentHash,
@@ -386,10 +394,11 @@ export class AudiobookQueueRunner {
       range,
       mode: config.mode,
       targetLanguage: config.targetLanguage,
-      translationModel: AUDIOBOOK_TRANSLATION_MODEL,
+      translationModel: translationModel(config),
       ...speechSettings(config),
       voice: config.voice,
       piper: config.piper,
+      localTranslation: config.localTranslation,
       pauseMs: config.pauseMs,
       pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
       contentHash,
@@ -523,21 +532,38 @@ export class AudiobookQueueRunner {
         let translations: TranslatedSentence[] = [];
         if (translationKey) {
           const cachedTr = await this.store.getTranslation(translationKey);
-          if (cachedTr && cachedTr.items.length === part.sentences.length) {
+          const total = part.sentences.length;
+          // Local batches save a validated prefix, so Resume can continue mid-part.
+          if (cachedTr && cachedTr.items.length <= total &&
+              (config.localTranslation || cachedTr.items.length === total) &&
+              cachedTr.items.every((item, i) => item.id === part.sentences[i].id)) {
             translations = cachedTr.items;
-          } else {
+          }
+          while (translations.length < total) {
             this.ensureCanIssueRequest(lock);
             state.currentPhase = 'translating';
+            state.translationProgress = config.localTranslation ? { done: translations.length, total } : undefined;
             await this.emit(state, runId);
 
             this.ensureCanIssueRequest(lock);
             this.abortController = new AbortController();
-            const translatedItems = await this.provider.translateSentences({
-              sentences: part.sentences,
-              targetLanguageName: languageName(config.targetLanguage),
-              model: AUDIOBOOK_TRANSLATION_MODEL,
-              signal: this.abortController.signal,
-            });
+            const signal = this.abortController.signal;
+            const batch = config.localTranslation
+              ? part.sentences.slice(translations.length, translations.length + LOCAL_BATCH_SIZE)
+              : part.sentences;
+            const translatedItems = config.localTranslation
+              ? await translateLocally(config.localTranslation, config.targetLanguage, batch, signal)
+              : await this.provider.translateSentences({
+                  sentences: batch,
+                  targetLanguageName: languageName(config.targetLanguage),
+                  model: AUDIOBOOK_TRANSLATION_MODEL,
+                  signal,
+                });
+            if (translatedItems.length !== batch.length) {
+              throw new LocalPipelineError({ kind: 'invalid_response', message: 'Incomplete translation. Resume to retry this batch.' });
+            }
+            translations = [...translations, ...translatedItems];
+            if (state.translationProgress) state.translationProgress = { done: translations.length, total };
             this.abortController = null;
             state.translationCallsMade += 1;
 
@@ -548,15 +574,14 @@ export class AudiobookQueueRunner {
               startOffset: part.startOffset,
               endOffset: part.endOffset,
               targetLanguage: config.targetLanguage,
-              translationModel: AUDIOBOOK_TRANSLATION_MODEL,
+              translationModel: translationModel(config),
               pipelineVersion: AUDIOBOOK_PIPELINE_VERSION,
-              items: translatedItems,
+              items: translations,
               createdAt: Date.now(),
             };
             // Save translation BEFORE calling TTS.
             await this.store.putTranslation(trRecord);
             await this.emit(state, runId);
-            translations = translatedItems;
 
             if (this.pauseRequested) {
               state.status = 'paused';
@@ -569,6 +594,7 @@ export class AudiobookQueueRunner {
 
         // 2. TTS step
         state.currentPhase = 'synthesizing';
+        state.translationProgress = undefined;
         await this.emit(state, runId);
 
         let finalPcm: Int16Array;

@@ -19,7 +19,7 @@ the browser's own voice offline). Books and reading progress stay in
   - Click a word in the reader and choose **Listen from here** to preview up to 20 PDF pages, beginning with the sentence on that page. Check **Start at the selected word** to skip a heading or other text merged into the sentence. Books without page boundaries use up to 20,000 characters. The tooltip's **Listen** still speaks only the selection.
   - In **By pages**, **Skip contents** can suggest a new starting page when the first 20 pages include an English or Russian contents heading and at least two dotted page references. The suggestion is local and optional. Check the preview before preparing audio. Use PDF page numbers here, since the reader's screen pages depend on font size and screen width.
   - Default mode: **Original → Translation** sentence-by-sentence (`EN1 → ~1s silence → RU1 → ~1s silence → EN2 → …`), plus **Translation only** and **Original only** (zero translation calls)
-  - Uses `gemini-3.5-flash-lite` for batched ID-validated JSON translation and either `gemini-3.8-flash-lite-tts` or [local Piper](#local-audiobook-speech) for speech
+  - Uses Gemini for translation and speech by default. [Local Piper](#local-audiobook-speech) can read either Gemini translations or [local Ollama translations](#local-audiobook-translation).
   - Prepares one part (~250–400 words) first, then a single-concurrency queue with cross-tab lock, **Pause**, **Resume** after `429` / network / quota interruptions, and per-part IndexedDB caching (translations saved before TTS; voice changes reuse cached translation)
   - Handles both WAV and raw 16-bit PCM responses and encodes MP3 in the browser via a lazy-loaded Web Worker (`@breezystack/lamejs`, streamed into one encoder for merged exports)
   - Reading progress (`lingoreader_progress`), audio preparation progress, and listening playback position stay completely independent; deleting a book clears its IndexedDB audio cache, and **Delete audio** clears only the audio
@@ -59,9 +59,10 @@ Keep the terminal open while preparing audio. Stop the service with Ctrl+C.
    only on `127.0.0.1:8765` and accepts the three origins above. Some browsers
    may block a hosted page from contacting loopback.
 3. Choose **Original only** for local audiobook speech without a Gemini key.
-   For **Original → Translation** or **Translation only**, Gemini still receives
-   the original text for translation and requires the Free Tier configuration
-   below. The bilingual mode alternates the selected voices with one second of
+   For **Original → Translation** or **Translation only**, select a translation
+   engine. The default **Gemini** receives the source text and requires the
+   Free Tier configuration below. Choose **Ollama** for local translation.
+   The bilingual mode alternates the selected voices with one second of
    inserted silence. The default voices are English Lessac and Russian Irina.
 4. Choose **Prepare first part**. If Piper stops, restart it and click **Resume**.
    Readlate never falls back to cloud speech for a Piper job. Saved MP3 files
@@ -72,6 +73,26 @@ To install more voices, stop the service and run, for example,
 `npm run piper -- en_US-amy-medium ru_RU-dmitri-medium`. Check installed voices
 again to refresh the lists. Choose an original voice that matches your book.
 Translation voices are filtered by the selected target language.
+
+## Local audiobook translation
+
+Start [Ollama](https://ollama.com/) on the same computer as Piper. Run
+`ollama list` to check your installed models. Readlate supports `qwen3:8b`,
+`qwen3:14b` and `gpt-oss:20b`. If needed, install one with e.g.
+`ollama pull qwen3:8b`. The app never downloads a language model automatically.
+
+In **Listen**, select **Piper**, then **Original → Translation** or
+**Translation only**. Under **Translation engine**, choose the installed
+Ollama model. **Natural** aims for idiomatic language, **Literal** stays
+close to the original wording, and **Literary** emphasizes tone and rhythm.
+Check a short sample first. Local models can make translation mistakes.
+
+Readlate sends up to eight sentences at a time through the local Piper
+service to Ollama at `127.0.0.1:11434`. No Gemini key is needed for this
+combination. Local failures stop the queue without a cloud fallback.
+**Resume** reuses completed batches. A running Ollama request can take time
+to finish after pausing. Changing the model or style starts a separate
+translation cache. Changing voices reuses the translation.
 
 ## Development checks
 

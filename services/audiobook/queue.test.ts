@@ -608,3 +608,74 @@ describe('Piper audiobook speech', () => {
     expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
   });
 });
+
+describe('local translation with Piper', () => {
+  const localTranslation = { model: 'qwen3:8b', style: 'natural' } as const;
+  const piper = { original: 'en_US-lessac-medium', translation: 'ru_RU-irina-medium' };
+
+  function setup() {
+    const content = 'The boat arrived. '.repeat(10);
+    const pageIndex = buildBookPageIndex({ content });
+    const range = { source: 'text-slice', startOffset: 0, endOffset: content.length, precision: 'none' } as const;
+    const parts = planAudiobookParts(content, range, pageIndex);
+    const provider = { translateSentences: vi.fn(), synthesizeSpeech: vi.fn() };
+    const batches: number[][] = [];
+    const voices: string[] = [];
+    const local = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/voices')) return Response.json(Object.values(piper));
+      const data = JSON.parse(String(init.body));
+      if (url.endsWith('/translate')) {
+        expect(data.language).toBe('ru');
+        const ids = data.sentences.map((s: { id: number }) => s.id);
+        batches.push(ids);
+        return Response.json({ items: ids.map((id: number) => ({ id, translation: 'Лодка прибыла.' })) });
+      }
+      voices.push(data.voice);
+      return new Response(makeWav(20).bytes);
+    });
+    vi.stubGlobal('fetch', local);
+    const runner = new AudiobookQueueRunner({
+      provider, store: new MemoryAudiobookStore(), encodePart: fakeEncode,
+      getEnvFlags: () => ({ apiKeyPresent: false, freeTierConfirmed: false }),
+    });
+    const run = (options: Partial<AudiobookConfig> = {}) => runner.run({
+      bookId: 'offline', contentHash: hashText(content), range, parts,
+      config: { ...defaultConfig, piper, localTranslation, ...options },
+    });
+    return { run, provider, batches, voices, local };
+  }
+
+  it('uses only local translation and speech and separates styles, models and cloud cache keys', async () => {
+    const { run, provider, batches, voices } = setup();
+    const bilingual = await run();
+    expect(bilingual.status).toBe('completed');
+    expect(batches).toEqual([[1, 2, 3, 4, 5, 6, 7, 8], [9, 10]]);
+    expect(voices).toEqual(Array(10).fill([piper.original, piper.translation]).flat());
+    expect((await run({ mode: 'translation' })).status).toBe('completed');
+    expect(voices.at(-1)).toBe(piper.translation);
+    expect(batches).toHaveLength(2);
+    for (const settings of [{ style: 'literary' }, { model: 'qwen3:14b' }] as const) {
+      const other = await run({ localTranslation: { ...localTranslation, ...settings } });
+      expect(other.id).not.toBe(bilingual.id);
+      expect(other.status).toBe('completed');
+    }
+    expect(batches).toHaveLength(6);
+    expect((await run({ piper: undefined })).lastError?.kind).toBe('missing_key');
+    expect((await run({ localTranslation: undefined })).lastError?.kind).toBe('missing_key');
+    expect(provider.translateSentences).not.toHaveBeenCalled();
+    expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it('resumes at the first missing batch after invalid output and never falls back to Gemini', async () => {
+    const { run, provider, batches, voices, local } = setup();
+    const normal = local.getMockImplementation()!;
+    local.mockImplementationOnce(normal).mockImplementationOnce(normal)
+      .mockResolvedValueOnce(Response.json({ items: [{ id: 9, translation: 'Лодка.' }] }));
+    expect((await run()).lastError?.kind).toBe('invalid_response');
+    expect(voices).toHaveLength(0);
+    expect((await run()).status).toBe('completed');
+    expect(batches).toEqual([[1, 2, 3, 4, 5, 6, 7, 8], [9, 10]]);
+    expect(provider.translateSentences).not.toHaveBeenCalled();
+    expect(provider.synthesizeSpeech).not.toHaveBeenCalled();
+  });
+});

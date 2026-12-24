@@ -14,4 +14,4 @@ if ! "$python" -c 'from importlib.metadata import version; assert version("piper
   "$python" -m pip install --only-binary=:all: piper-tts==1.9.2
 fi
 "$python" -m piper_tts.download_voices --download-dir "$state/voices" en_US-lessac-medium ru_RU-irina-medium "$@"
-exec "$python" scripts/piper_server.py
+exec "$python" -B scripts/piper_server.py
