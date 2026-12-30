@@ -6,7 +6,7 @@ English→Russian translation and hear it read aloud by Gemini TTS (falls back t
 the browser's own voice offline). Books and reading progress stay in
 `localStorage`. For audiobooks you can also run Piper on your own computer.
 
-**Live:** https://denis1011101.github.io/readlate/
+**Live:** https://denis7c9.github.io/readlate/
 
 **Make an audiobook on Linux** · [Start Piper](#local-audiobook-speech) ·
 [Set up Ollama](#local-audiobook-translation) · [Save an MP3](#save-an-mp3-for-your-phone)
@@ -94,7 +94,7 @@ still uses Gemini and browser speech. The web app loads scripts from CDNs.
 
 ### Prepare a sample
 
-1. Open [Readlate](https://denis1011101.github.io/readlate/) or the local app at
+1. Open [Readlate](https://denis7c9.github.io/readlate/) or the local app at
    `http://localhost:3000` or `http://127.0.0.1:3000`. Keep using the same origin
    to access your existing books and audio.
 2. Import a PDF and choose **Listen**. Under **By pages**, set **From page**

@@ -17,7 +17,7 @@ translation_lock = Lock()
 
 HOST, PORT = "127.0.0.1", 8765
 ORIGINS = {
-    "https://denis1011101.github.io",
+    "https://denis7c9.github.io",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 }

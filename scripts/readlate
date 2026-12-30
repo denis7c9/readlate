@@ -12,7 +12,7 @@ from pathlib import Path
 from local_translation import MODELS
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIGIN = "https://denis1011101.github.io"
+ORIGIN = "https://denis7c9.github.io"
 UNIT = "readlate-piper.service"
 
 
